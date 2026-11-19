@@ -1169,9 +1169,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function updateEventFormSelect(recordsToUse) {
         const currentEvent = eventSelect.value;
-        const userEventNames = [...new Set(recordsToUse.map((r) => r.event))];
-
         const selectedDate = dateFilter.value;
+        // 自己紀錄裡的活動也要照「日期範圍」篩選：儲存、取消、刪除後重設表單時傳進來的是全部紀錄，
+        // 沒有這一步，選了月份後下拉選單會突然混進其他月份的活動
+        const inRange = selectedDate === 'all' ? recordsToUse : recordsToUse.filter((r) => r.date.startsWith(selectedDate));
+        const userEventNames = [...new Set(inRange.map((r) => r.event))];
+
         let filteredMasterEvents = masterEvents;
         if (selectedDate !== 'all') {
             filteredMasterEvents = masterEvents.filter((e) => getEventDate(e).startsWith(selectedDate));

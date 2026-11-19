@@ -203,11 +203,24 @@
 
         <!-- 3. 歷史紀錄表格 -->
         <div class="section-card mt-4">
-            <div class="card-header">
+            <div class="card-header d-flex justify-content-between align-items-center">
                 <h2 id="history-table-title"><i class="bi bi-table"></i> 歷史紀錄 (Tidy Data)</h2>
+                <!-- 欄寬有調整過才顯示 -->
+                <button type="button" id="reset-col-widths-btn" class="btn btn-sm btn-outline-secondary" title="把所有欄位恢復成預設寬度" hidden>
+                    <i class="bi bi-arrow-counterclockwise"></i> 重設欄寬
+                </button>
             </div>
             <div class="table-responsive">
-                <table class="table table-striped table-hover align-middle">
+                <!-- 欄寬可以拖曳表頭右側的分隔線調整 (雙擊分隔線恢復該欄預設)，記在這個瀏覽器 -->
+                <table class="table table-striped table-hover align-middle history-table" id="history-table">
+                    <colgroup>
+                        <col data-col="date">
+                        <col data-col="event">
+                        <col data-col="account">
+                        <col data-col="pulls">
+                        <col data-col="notes">
+                        <col data-col="actions">
+                    </colgroup>
                     <thead class="table-light">
                         <tr>
                             <th>日期</th>

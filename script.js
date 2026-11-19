@@ -32,6 +32,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const OLD_DATA_CACHE_PREFIX = 'gacha_cloud_data_';   // sessionStorage：舊版的雲端資料快取 (已停用，只用來清除)
     const LOCAL_RECORDS_KEY = 'gachaRecords';            // localStorage：本機紀錄
     const LAST_UID_KEY = 'gacha_last_uid_v1';            // localStorage：本機紀錄最後一次對應的雲端帳號
+    const COL_WIDTHS_KEY = 'gacha_table_col_widths_v1';  // localStorage：歷史紀錄表格的欄寬 (只影響這個瀏覽器)
     const UNSYNCED_KEY = 'gacha_unsynced_v1';            // localStorage：本機有還沒存到雲端的修改
     const SYNC_BASE_PREFIX = 'gacha_sync_base_v1_';      // localStorage：上次和雲端同步時的紀錄 (三方合併的基準)
 
@@ -931,6 +932,112 @@ document.addEventListener('DOMContentLoaded', () => {
             fragment.appendChild(row);
         });
         tableBody.appendChild(fragment);
+    }
+
+    // ---- 歷史紀錄表格：拖曳表頭右側的分隔線調整欄寬 ----
+    // 欄寬記在 localStorage (只是這個瀏覽器的顯示偏好，不同步到雲端)；讀寫失敗就用預設寬度
+    const DEFAULT_COL_WIDTHS = { date: 110, event: 260, account: 90, pulls: 70, notes: 300, actions: 100 };
+    const MIN_COL_WIDTH = 48;
+
+    function readColWidths() {
+        try {
+            const saved = JSON.parse(localStorage.getItem(COL_WIDTHS_KEY));
+            const widths = { ...DEFAULT_COL_WIDTHS };
+            if (saved && typeof saved === 'object') {
+                Object.keys(widths).forEach((k) => {
+                    const w = Number(saved[k]);
+                    if (Number.isFinite(w) && w >= MIN_COL_WIDTH && w <= 2000) widths[k] = Math.round(w);
+                });
+            }
+            return widths;
+        } catch (e) {
+            return { ...DEFAULT_COL_WIDTHS };
+        }
+    }
+
+    function writeColWidths(widths) {
+        try {
+            const custom = Object.keys(widths).some((k) => widths[k] !== DEFAULT_COL_WIDTHS[k]);
+            if (custom) localStorage.setItem(COL_WIDTHS_KEY, JSON.stringify(widths));
+            else localStorage.removeItem(COL_WIDTHS_KEY);
+        } catch (e) { /* 存不了就只在這次開啟期間有效 */ }
+    }
+
+    function setupTableColumnResize() {
+        const table = $('history-table');
+        const resetBtn = $('reset-col-widths-btn');
+        if (!table) return;
+        const cols = [...table.querySelectorAll('col[data-col]')];
+        const headers = [...table.querySelectorAll('thead th')];
+        let widths = readColWidths();
+
+        // 各欄照設定的寬度；加總比外框窄時，多出來的寬度全部給「獲得角色」，
+        // 其他欄就會剛好是拖出來的寬度 (分隔線跟著滑鼠走)
+        const FILL_COL = 'notes';
+        const BORDER_ALLOWANCE = 6;
+        const apply = () => {
+            const total = Object.values(widths).reduce((a, b) => a + b, 0);
+            // 扣掉 BORDER_ALLOWANCE：每列左邊的標籤色條 (5px) 會讓表格實際寬度多幾 px，避免出現一點點橫向捲軸
+            const extra = Math.max(0, (table.parentElement.clientWidth || 0) - total - BORDER_ALLOWANCE);
+            cols.forEach((col) => {
+                const k = col.dataset.col;
+                col.style.width = (widths[k] + (k === FILL_COL ? extra : 0)) + 'px';
+            });
+            table.style.width = (total + extra) + 'px';
+            if (resetBtn) resetBtn.hidden = !Object.keys(widths).some((k) => widths[k] !== DEFAULT_COL_WIDTHS[k]);
+        };
+
+        headers.forEach((th, i) => {
+            const key = cols[i] && cols[i].dataset.col;
+            if (!key) return;
+            const handle = document.createElement('span');
+            handle.className = 'col-resizer';
+            handle.title = '拖曳調整欄寬，雙擊恢復預設';
+            th.appendChild(handle);
+
+            handle.addEventListener('pointerdown', (e) => {
+                e.preventDefault();
+                const startX = e.clientX;
+                // 「獲得角色」畫面上可能比設定值寬 (補滿外框)，從畫面上的寬度開始拖才不會跳一下
+                const startWidth = key === FILL_COL ? Math.round(th.getBoundingClientRect().width) : widths[key];
+                try { handle.setPointerCapture(e.pointerId); } catch (err) { /* 拿不到 capture 也照樣可以拖 */ }
+                handle.classList.add('is-dragging');
+                document.body.classList.add('col-resizing');
+
+                const onMove = (ev) => {
+                    widths[key] = Math.max(MIN_COL_WIDTH, Math.round(startWidth + ev.clientX - startX));
+                    apply();
+                };
+                const onUp = () => {
+                    handle.removeEventListener('pointermove', onMove);
+                    handle.removeEventListener('pointerup', onUp);
+                    handle.removeEventListener('pointercancel', onUp);
+                    handle.classList.remove('is-dragging');
+                    document.body.classList.remove('col-resizing');
+                    writeColWidths(widths);
+                };
+                handle.addEventListener('pointermove', onMove);
+                handle.addEventListener('pointerup', onUp);
+                handle.addEventListener('pointercancel', onUp);
+            });
+
+            handle.addEventListener('dblclick', () => {
+                widths[key] = DEFAULT_COL_WIDTHS[key];
+                apply();
+                writeColWidths(widths);
+            });
+        });
+
+        if (resetBtn) {
+            resetBtn.addEventListener('click', () => {
+                widths = { ...DEFAULT_COL_WIDTHS };
+                apply();
+                writeColWidths(widths);
+            });
+        }
+        // 視窗大小改變 (旋轉手機、拉視窗) 時重新補滿外框
+        window.addEventListener('resize', apply);
+        apply();
     }
 
     // 統計：「抽數 ÷ 抽到角色數」只算本家與合作 (寶珠的獲得欄位是顆數、免費活動多半 0 抽)
@@ -1953,6 +2060,7 @@ document.addEventListener('DOMContentLoaded', () => {
     function bindEvents() {
         bindFormEvents();
         bindCharPicker();   // 要在 bindFormEvents 之後：選活動時先帶入標籤，再更新按鈕
+        setupTableColumnResize();
         bindFilterEvents();
         bindDataEvents();
         bindAdminEvents();

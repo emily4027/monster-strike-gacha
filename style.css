@@ -352,6 +352,51 @@ body.edit-mode-active #history-table-body .btn-danger { display: inline-block; }
     box-shadow: 0 2px 2px -1px rgba(0, 0, 0, 0.1); 
 }
 
+/* 可調整欄寬：固定版面，欄寬由 <col> 決定；內容太長時在欄位內換行 */
+.history-table {
+    table-layout: fixed;
+}
+.history-table th {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    user-select: none;
+}
+.history-table td {
+    overflow-wrap: anywhere;
+}
+/* 表頭右側的拖曳分隔線 (觸控也可以拖) */
+.col-resizer {
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 12px;
+    height: 100%;
+    cursor: col-resize;
+    touch-action: none;
+    z-index: 3;
+}
+.col-resizer::after {
+    content: '';
+    position: absolute;
+    top: 25%;
+    bottom: 25%;
+    right: 5px;
+    width: 2px;
+    border-radius: 1px;
+    background-color: rgba(92, 107, 192, 0.35);
+}
+.col-resizer:hover::after,
+.col-resizer.is-dragging::after {
+    background-color: var(--accent-blue);
+    top: 10%;
+    bottom: 10%;
+}
+body.col-resizing {
+    cursor: col-resize;
+    user-select: none;
+}
+
 /* 歷史紀錄表格的標籤顏色 (左側邊框) */
 tr[data-tag="honke"] { border-left: 5px solid #dc3545; } 
 tr[data-tag="collab"] { border-left: 5px solid #6610f2; } 

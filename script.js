@@ -1314,6 +1314,7 @@ document.addEventListener('DOMContentLoaded', () => {
         editEventBtn.style.display = 'none';
         showEventInputUI();
         eventInput.value = '';
+        eventEndDateInput.value = '';   // 新活動不要沿用上一個活動的結束日
         dateInput.valueAsDate = new Date();
         tagSelect.value = 'none';
         togglePullFields(true);
@@ -1382,6 +1383,12 @@ document.addEventListener('DOMContentLoaded', () => {
             togglePullFields(true);
             recordToLoad = findRecordForEdit(accountName) || masterEvents.find((e) => e.event === editEventName);
         }
+
+        // 活動結束日只存在活動清單，不在紀錄裡：一律從活動清單帶出。
+        // 從表格的 ✏️ 進來時不會觸發活動選單的 change，沒有這一行結束日會是空的，
+        // 管理員接著按「儲存活動到清單」就會把原本的結束日清掉
+        const masterEntry = masterEvents.find((e) => e.event === editEventName);
+        eventEndDateInput.value = (masterEntry && masterEntry.endDate) || '';
 
         if (recordToLoad) {
             dateInput.value = recordToLoad.date || '';

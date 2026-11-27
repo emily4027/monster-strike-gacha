@@ -1,141 +1,35 @@
 /* --- 變數覆蓋 (Bootstrap Override) --- */
 :root {
-    --bs-body-font-family: "Noto Sans TC", "Microsoft JhengHei", sans-serif;
-    --bs-body-bg: transparent; 
-    --primary-color: #333;
-    --accent-blue: #5c6bc0; 
-    --accent-light-blue: #e8eaf6; 
-    --card-bg: rgba(255, 255, 255, 0.95);
-    --card-shadow: 0 8px 20px rgba(0,0,0,0.05);
-    --border-radius: 16px;
+    --bs-body-font-family: var(--ms-font);
+    --bs-body-bg: transparent;
+    /* 本工具的強調色（共用風格只覆寫這個） */
+    --ms-accent: #4f5bd5;
+    /* 舊變數改指到共用風格，下面沿用的規則不用逐一改 */
+    --primary-color: var(--ms-text);
+    --accent-blue: var(--ms-accent);
+    --accent-light-blue: var(--ms-accent-soft);
+    --card-bg: var(--ms-surface);
+    --card-shadow: var(--ms-shadow-md);
+    --border-radius: var(--ms-r-lg);
 }
 
 /* --- 全域背景 --- */
-body {
-    background: linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%);
-    min-height: 100vh;
-    padding-top: 20px;
-    padding-bottom: 60px;
-    color: var(--primary-color);
-}
 
 /* 背景裝飾 */
-.bg-decoration {
-    position: fixed;
-    top: -50%; left: -50%; width: 200%; height: 200%;
-    background: radial-gradient(circle at center, rgba(255,255,255,0.5) 0%, rgba(255,255,255,0) 70%);
-    z-index: -1;
-}
 
 .main-container {
     max-width: 1200px;
 }
 
 /* --- App Header & 標題 --- */
-.app-header {
-    margin-bottom: 30px;
-}
-.app-header h1 {
-    font-weight: 700;
-    font-size: 2.2rem;
-    color: var(--primary-color);
-    margin-top: 10px;
-    border-bottom: none;
-    padding-bottom: 0;
-}
 /* 附屬工具 (轉蛋資料庫) 的入口 */
-.companion-link {
-    display: inline-block;
-    margin-bottom: 10px;
-    padding: 4px 14px;
-    border-radius: 20px;
-    background: #fff3e0;
-    color: #c25700;
-    font-size: 0.9rem;
-    font-weight: 600;
-    text-decoration: none;
-    box-shadow: 0 2px 5px rgba(0, 0, 0, 0.06);
-}
-.companion-link:hover { background: #ffe0b2; color: #a84a00; }
-.icon-badge {
-    font-size: 2rem;
-    background: var(--accent-blue);
-    color: white;
-    width: 60px;
-    height: 60px;
-    border-radius: 50%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    box-shadow: 0 4px 10px rgba(0,0,0,0.2);
-}
 
-.card-header h2 {
-    font-size: 1.4rem;
-    font-weight: 600;
-    color: var(--accent-blue);
-    border-bottom: 2px solid var(--accent-light-blue);
-    padding-bottom: 8px;
-    margin-bottom: 0;
-    margin-top: 0;
-}
 
 /* --- 雲端狀態指示器樣式 (參考果實分配) --- */
-.cloud-status {
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    gap: 8px;
-    font-size: 13px;
-    color: #666;
-    margin-bottom: 10px;
-}
-.status-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background-color: #ccc;
-    display: inline-block;
-}
-.status-online { background-color: #28a745; box-shadow: 0 0 5px #28a745; }
-.status-saving { background-color: #ffc107; box-shadow: 0 0 5px #ffc107; }
-.status-offline { background-color: #6c757d; }
 
 /* --- Auth Styles (Login/Logout) --- */
-#auth-container {
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    min-height: 40px;
-}
 
-#user-info {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    background: white;
-    padding: 5px 15px;
-    border-radius: 25px;
-    box-shadow: 0 2px 8px rgba(0,0,0,0.08);
-}
 
-.auth-btn.login {
-    border: none;
-    background-color: white;
-    color: #333;
-    font-weight: 600;
-    padding: 8px 20px;
-    border-radius: 25px;
-    box-shadow: 0 2px 5px rgba(0,0,0,0.1);
-    transition: all 0.2s;
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-}
-.auth-btn.login:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 4px 10px rgba(0,0,0,0.15);
-}
 
 /* --- Admin Mode Utilities --- */
 .admin-only {
@@ -146,13 +40,6 @@ body.is-admin .admin-only {
 }
 
 /* --- 區塊卡片樣式 --- */
-.section-card {
-    background-color: var(--card-bg);
-    border-radius: var(--border-radius);
-    box-shadow: var(--card-shadow);
-    padding: 20px;
-    border: 1px solid rgba(0,0,0,0.05);
-}
 
 /* --- 統計儀表板 --- */
 #stats-dashboard { 
@@ -165,8 +52,8 @@ body.is-admin .admin-only {
     border: 1px solid var(--accent-light-blue);
     border-radius: 12px;
     padding: 20px;
-    background-color: white;
-    box-shadow: 0 2px 5px rgba(0,0,0,0.05);
+    background-color: var(--ms-surface);
+    box-shadow: var(--ms-shadow-sm);
     transition: transform 0.2s;
 }
 .stat-card:hover {
@@ -310,7 +197,7 @@ body.is-admin .admin-only {
 
 /* 批次編輯時，禁用欄位的樣式 */
 .field-disabled {
-    background-color: #e9ecef !important;
+    background-color: var(--ms-surface-2) !important;
     opacity: 0.8 !important;
     cursor: not-allowed;
 }
@@ -325,29 +212,30 @@ body.edit-mode-active #history-table-body .btn-danger { display: inline-block; }
 
 /* 輔助按鈕 (如編輯活動) */
 .btn-subtle {
-    border-color: #ced4da; 
+    border-color: var(--ms-border-strong);
     color: var(--accent-blue);
-    background-color: #f8f9fa;
+    background-color: var(--ms-surface-2);
     border-top-right-radius: 8px;
     border-bottom-right-radius: 8px;
 }
 .btn-subtle:hover {
-    background-color: #e9ecef;
+    background-color: var(--ms-accent-soft);
 }
 
 /* --- 歷史紀錄表格 --- */
 .table-responsive {
     max-height: 60vh; 
     overflow-y: auto; 
-    border: 1px solid #dee2e6;
-    border-radius: var(--border-radius);
+    border: 1px solid var(--ms-border);
+    border-radius: var(--ms-r-md);
 }
 
 /* 固定表頭 */
 .table-responsive thead th {
     position: sticky;
     top: 0;
-    background-color: #d1d9e7; 
+    background-color: var(--ms-surface-2);
+    color: var(--ms-text-muted);
     z-index: 2; 
     box-shadow: 0 2px 2px -1px rgba(0, 0, 0, 0.1); 
 }
@@ -407,23 +295,8 @@ tr[data-tag="orb"] { border-left: 5px solid #ffc107; }
 .btn-sm { padding: 0.25rem 0.5rem; font-size: 0.875rem; }
 
 /* 資料管理按鈕組 */
-.custom-btn {
-    border-radius: 8px;
-    font-weight: 500;
-}
 
 /* --- 懸浮工具箱菜單 --- */
-.toolbox-menu-wrapper {
-    position: fixed;
-    bottom: 30px;
-    right: 30px;
-    z-index: 9999;
-    font-family: var(--bs-body-font-family);
-    display: flex;
-    flex-direction: column; 
-    align-items: flex-end; 
-    cursor: default; 
-}
 
 /* 主按鈕 */
 .toolbox-main-btn {
@@ -535,38 +408,10 @@ tr[data-tag="orb"] { border-left: 5px solid #ffc107; }
     transform: translateX(0); 
 }
 
-/* --- GitHub Project Link (左下角) --- */
-.github-project-link {
-    position: fixed;
-    bottom: 30px;
-    left: 30px;
-    z-index: 9999;
-    background-color: #333; /* GitHub 黑 */
-    color: white;
-    padding: 10px 20px;
-    border-radius: 25px;
-    text-decoration: none;
-    font-weight: 600;
-    font-size: 0.9rem;
-    box-shadow: 0 4px 10px rgba(0,0,0,0.2);
-    transition: all 0.3s;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    border: 1px solid rgba(255,255,255,0.2);
-}
-
-.github-project-link:hover {
-    background-color: #000;
-    transform: translateY(-2px);
-    box-shadow: 0 6px 15px rgba(0,0,0,0.3);
-    color: white;
-}
-
 /* --- Modal 修正 (確保背景不透明) --- */
 .modal-content {
-    background-color: #ffffff !important; /* 強制白色背景 */
-    color: #333 !important; /* 強制深色文字 */
+    background-color: var(--ms-surface) !important; /* 不透明背景 */
+    color: var(--ms-text) !important;
     box-shadow: 0 10px 30px rgba(0,0,0,0.3);
     border: none;
 }
@@ -594,8 +439,8 @@ tr[data-tag="orb"] { border-left: 5px solid #ffc107; }
 .char-picker-limited .char-picker-title { color: #ad1457; }
 .char-picker-collab .char-picker-title { color: #6610f2; }
 .char-chip {
-    border: 1px solid #c5cae9;
-    background: #fff;
+    border: 1px solid color-mix(in srgb, var(--ms-accent) 30%, var(--ms-border));
+    background: var(--ms-surface);
     color: var(--primary-color);
     border-radius: 999px;
     padding: 3px 12px;
@@ -610,7 +455,7 @@ tr[data-tag="orb"] { border-left: 5px solid #ffc107; }
 .char-chip-wrap.is-picked .char-chip {
     background: var(--accent-blue);
     border-color: var(--accent-blue);
-    color: #fff;
+    color: var(--ms-accent-contrast);
 }
 .char-chip-wrap.is-picked .char-chip:first-child {
     border-top-right-radius: 0;
@@ -630,3 +475,127 @@ tr[data-tag="orb"] { border-left: 5px solid #ffc107; }
     font-size: 0.8rem;
 }
 .char-chip:disabled { opacity: 0.6; cursor: not-allowed; }
+
+/* =====================================================================
+   共用風格銜接：把 Bootstrap 元件和懸浮工具箱接到 theme.css 的變數
+   （bond、gacha-data 也有同一段；之後可考慮搬進 theme.css）
+   ===================================================================== */
+.ms-page {
+    --bs-body-color: var(--ms-text);
+    --bs-emphasis-color: var(--ms-text);
+    --bs-secondary-color: var(--ms-text-muted);
+    --bs-border-color: var(--ms-border-strong);
+    --bs-secondary-bg: var(--ms-surface-2);
+    --bs-tertiary-bg: var(--ms-surface-2);
+    --bs-link-color-rgb: 79, 91, 213;
+    color: var(--ms-text);
+}
+.ms-page .text-muted { color: var(--ms-text-muted) !important; }
+.ms-page .form-label { color: var(--ms-text-muted); font-weight: 700; font-size: var(--ms-fs-sm); }
+.ms-page .form-control,
+.ms-page .form-select {
+    min-height: 40px;
+    border-radius: var(--ms-r-md);
+    border-color: var(--ms-border-strong);
+    background-color: var(--ms-surface);
+    color: var(--ms-text);
+}
+.ms-page .form-control::placeholder { color: var(--ms-text-faint); }
+.ms-page .form-control:focus,
+.ms-page .form-select:focus { border-color: var(--ms-accent); box-shadow: var(--ms-focus); }
+.ms-page .form-control:disabled,
+.ms-page .form-select:disabled { background-color: var(--ms-surface-2); color: var(--ms-text-faint); }
+.ms-page .input-group > .btn { border-color: var(--ms-border-strong); }
+.ms-page .table {
+    --bs-table-color: var(--ms-text);
+    --bs-table-bg: transparent;
+    --bs-table-border-color: var(--ms-border);
+    --bs-table-striped-bg: var(--ms-surface-2);
+    --bs-table-hover-bg: var(--ms-accent-soft);
+    --bs-table-hover-color: var(--ms-text);
+}
+.ms-page .modal-content { background: var(--ms-surface); color: var(--ms-text); border: 1px solid var(--ms-border); border-radius: var(--ms-r-lg); }
+.ms-page .modal-header, .ms-page .modal-footer { border-color: var(--ms-border); }
+:root[data-theme="dark"] .ms-page .btn-close { filter: invert(1) grayscale(1); }
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .ms-page .btn-close { filter: invert(1) grayscale(1); }
+}
+
+/* 卡片標題列：沿用 Bootstrap 的 .card-header 名稱，去掉它的底色 */
+.ms-card > .card-header { background: none; border-radius: 0; padding-left: 0; padding-right: 0; padding-top: 0; }
+
+/* 懸浮工具箱：放進 .ms-float，點擊或滑鼠移上去展開 */
+.ms-float .toolbox-menu-wrapper { position: relative; display: flex; }
+.ms-float .toolbox-main-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--ms-sp-2);
+    width: 100%;
+    min-height: 40px;
+    padding: 0 var(--ms-sp-4);
+    border-radius: var(--ms-r-pill);
+    border: 1px solid var(--ms-text);
+    background: var(--ms-text);
+    color: var(--ms-surface);
+    font: 700 var(--ms-fs-sm) / 1 var(--ms-font);
+    box-shadow: var(--ms-shadow-md);
+    cursor: pointer;
+}
+.ms-float .toolbox-items-list {
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + var(--ms-sp-2));
+    display: none;
+    flex-direction: column;
+    min-width: 200px;
+    max-height: none;
+    padding: var(--ms-sp-1);
+    background: var(--ms-surface);
+    border: 1px solid var(--ms-border);
+    border-radius: var(--ms-r-md);
+    box-shadow: var(--ms-shadow-lg);
+    overflow: visible;
+    margin: 0;
+}
+.ms-float .toolbox-menu-wrapper:hover .toolbox-items-list,
+.ms-float .toolbox-menu-wrapper:focus-within .toolbox-items-list,
+.ms-float .toolbox-menu-wrapper.is-open .toolbox-items-list { display: flex; max-height: none; margin: 0; }
+.ms-float .toolbox-item {
+    display: flex;
+    align-items: center;
+    gap: var(--ms-sp-2);
+    min-height: 40px;
+    padding: 0 var(--ms-sp-3);
+    border: none;
+    border-radius: var(--ms-r-sm);
+    background: none;
+    color: var(--ms-text);
+    box-shadow: none;
+    font-size: var(--ms-fs-sm);
+    justify-content: flex-start;
+    max-width: none;
+    white-space: nowrap;
+}
+.ms-float .toolbox-item:hover { background: var(--ms-surface-2); color: var(--ms-text); }
+.ms-float .toolbox-item.active { background: var(--ms-accent-soft); color: var(--ms-accent); font-weight: 700; }
+@media (max-width: 767.98px) {
+    .ms-float .toolbox-menu-wrapper { flex: 1 1 0; max-width: 200px; }
+    .ms-float .toolbox-main-btn { box-shadow: none; }
+}
+@media (min-width: 768px) {
+    .ms-float { flex-direction: column-reverse; }
+}
+
+/* =====================================================================
+   本工具版面
+   ===================================================================== */
+.ms-header .cloud-status { margin: 0; }
+.ms-auth #user-info { gap: var(--ms-sp-2); padding-right: var(--ms-sp-1); }
+.ms-auth .ms-avatar[src=""] { display: none; }
+.data-actions .danger-zone { margin-left: auto; }
+@media (max-width: 575.98px) {
+    .data-actions .ms-btn { flex: 1 1 calc(50% - var(--ms-sp-2)); }
+    .data-actions .danger-zone { margin-left: 0; flex-basis: 100%; }
+}
+.form-actions > div { display: flex; flex-wrap: wrap; gap: var(--ms-sp-2); }

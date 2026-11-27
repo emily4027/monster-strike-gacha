@@ -24,6 +24,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // 純函式放在 sync.js、notes.js (有自動化測試，見 tests/)
     const { cloudStampOf, sameStamp, sameRecordSet, countChanges, mergeRecords } = window.GachaSync;
     const { getCleanNotes, parseCharacterList, formatCharacterString, countCharacters, renameCharacters } = window.GachaNotes;
+    const { createStore, syncBasePrefix: SYNC_BASE_PREFIX } = window.GachaStorage;
 
     // =====================================================
     // 1. 設定與常數
@@ -31,10 +32,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const USER_CACHE_KEY = 'gacha_user_cache_v1';        // sessionStorage：登入者資訊
     const OLD_DATA_CACHE_PREFIX = 'gacha_cloud_data_';   // sessionStorage：舊版的雲端資料快取 (已停用，只用來清除)
     const LOCAL_RECORDS_KEY = 'gachaRecords';            // localStorage：本機紀錄
-    const LAST_UID_KEY = 'gacha_last_uid_v1';            // localStorage：本機紀錄最後一次對應的雲端帳號
-    const COL_WIDTHS_KEY = 'gacha_table_col_widths_v1';  // localStorage：歷史紀錄表格的欄寬 (只影響這個瀏覽器)
-    const UNSYNCED_KEY = 'gacha_unsynced_v1';            // localStorage：本機有還沒存到雲端的修改
-    const SYNC_BASE_PREFIX = 'gacha_sync_base_v1_';      // localStorage：上次和雲端同步時的紀錄 (三方合併的基準)
+    const LAST_UID_KEY = 'last_uid';                    // 本機紀錄最後一次對應的雲端帳號
+    const COL_WIDTHS_KEY = 'table_col_widths';          // 歷史紀錄表格的欄寬
+    const UNSYNCED_KEY = 'unsynced';                     // 本機有還沒存到雲端的修改
 
     // Firestore 路徑
     const SHARED_COLLECTION = 'shared';                  // shared/events：所有人可讀、管理員可寫
@@ -170,20 +170,13 @@ document.addEventListener('DOMContentLoaded', () => {
     // 本機儲存包裝：隱私模式或容量滿時 localStorage 會丟例外，
     // 讀取失敗當作沒資料；寫入失敗提示一次，避免默默中斷流程
     let storageWarned = false;
-    const store = {
-        get(key) { try { return localStorage.getItem(key); } catch (e) { return null; } },
-        set(key, value) {
-            try { localStorage.setItem(key, value); return true; } catch (e) {
-                console.error('本機儲存失敗', key, e);
-                if (!storageWarned) {
-                    storageWarned = true;
-                    showToast('⚠️ 這台裝置無法存到本機（可能是隱私模式或空間已滿），請登入雲端或下載備份', 'error');
-                }
-                return false;
-            }
-        },
-        remove(key) { try { localStorage.removeItem(key); } catch (e) { /* 刪不掉不影響資料 */ } },
-    };
+    const store = createStore(() => window.localStorage, (key, error) => {
+        console.error('本機儲存失敗', key, error);
+        if (!storageWarned) {
+            storageWarned = true;
+            showToast('⚠️ 這台裝置無法存到本機（可能是隱私模式或空間已滿），請登入雲端或下載備份', 'error');
+        }
+    });
 
     // 沒被接住的非同步錯誤：提示使用者（10 秒內只提示一次，避免洗版）
     let lastErrorToast = 0;
@@ -515,9 +508,7 @@ document.addEventListener('DOMContentLoaded', () => {
         clearTimeout(saveTimeout);
         hasPendingCloudSave = false;
         sessionStorage.removeItem(OLD_DATA_CACHE_PREFIX + uid);
-        store.remove(LOCAL_RECORDS_KEY);
-        store.remove(SYNC_BASE_PREFIX + uid);
-        setUnsynced(false);
+        store.clearLocalRecords(uid);
         knownCloudStamp = null;
         records = [];
         dateFilterDirty = true;
@@ -2151,6 +2142,7 @@ document.addEventListener('DOMContentLoaded', () => {
         loadCharacterPools();
     }
 
+    store.migrate();
     checkAuthCache();
     bindEvents();
     init();

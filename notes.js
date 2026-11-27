@@ -113,17 +113,26 @@
     //   果實分配的同名編號與註記會保留：「砲姐-2(擊種)」→「御坂美琴-2(擊種)」
     //   改完同名的會合併：「砲姐、御坂美琴」→「御坂美琴*2」
     //   新名稱裡的空白會拿掉 (空白是角色的分隔符號)；沒有要改的名稱時原樣回傳
-    const NAME_SUFFIX_RE = /^(.*?)((?:-\d+)?(?:\s*[(（](?:同族|戰型|擊種|雙削)[)）])?)$/;
+    //   同名編號與註記的拆法由角色圖鑑的 pools.js (splitCharacterName) 提供，這裡不放副本；
+    //   notes.js 比 pools.js 早載入，所以呼叫時才取用 (瀏覽器 window.CharacterPools、Node 用 require)
+    function getSplitCharacterName() {
+        const lib = root.CharacterPools || (typeof require === 'function' ? tryRequirePools() : null);
+        return lib && typeof lib.splitCharacterName === 'function' ? lib.splitCharacterName : null;
+    }
+    function tryRequirePools() {
+        try { return require('../monster-strike-gacha-data/pools.js'); } catch (e) { return null; }
+    }
     function renameCharacters(notes, tag, rename) {
         if (typeof notes !== 'string' || !notes || tag === 'orb' || typeof rename !== 'function') return notes;
+        const split = getSplitCharacterName();
+        if (!split) return notes;   // 讀不到 pools.js：不修正，原樣回傳
         let changed = false;
         const list = parseCharacterList(notes, tag).map((c) => {
-            const m = c.name.match(NAME_SUFFIX_RE);
-            const base = m ? m[1].trim() : c.name;
+            const { base, suffix } = split(c.name);
             const to = base ? String(rename(base) || '').replace(/\s+/g, '') : '';
             if (!to || to === base) return c;
             changed = true;
-            return { name: to + (m ? m[2].trim() : ''), count: c.count };
+            return { name: to + suffix, count: c.count };
         });
         if (!changed) return notes;
         return formatCharacterString(list.map((c) => (c.count > 1 ? `${c.name}*${c.count}` : c.name)).join('、'), tag);

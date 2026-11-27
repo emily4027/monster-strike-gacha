@@ -1703,7 +1703,8 @@ document.addEventListener('DOMContentLoaded', () => {
     let characterPools = [];
     const NOT_CHARACTER_RE = /^(?:\d+\s*[抽顆]?|[?？]+\s*抽|無|沒有|没有|-|－)$/;
     // 果實分配的註記與同名編號：「虹夏-2(擊種)」→「虹夏」(和角色圖鑑、果實分配的解析一致)
-    const baseCharacterName = (name) => name.replace(/\s*[(（](?:同族|戰型|擊種|雙削)[)）]$/, '').replace(/-\d+$/, '').trim();
+    //   規則由角色圖鑑的 pools.js 提供；沒載入時只去前後空白 (此時卡池按鈕本來就不顯示)
+    const baseCharacterName = (name) => (window.CharacterPools ? window.CharacterPools.baseCharacterName(name) : name.trim());
     // 輸入框以空白、逗號分隔角色，名稱裡的空白要拿掉 (「Two for all」→「Twoforall」)，結尾的逗號也拿掉
     const pickerName = (name) => name.replace(/\s+/g, '').replace(/[,，、]+$/, '');
 

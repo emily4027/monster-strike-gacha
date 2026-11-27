@@ -1217,7 +1217,7 @@ document.addEventListener('DOMContentLoaded', () => {
         newOption.value = '--new--';
         newOption.textContent = '-- 新增活動 --';
         newOption.style.fontStyle = 'italic';
-        newOption.style.color = '#0d6efd';
+        newOption.style.color = 'var(--ms-info)';
         fragment.appendChild(newOption);
         allEventNames.forEach((name) => {
             const option = document.createElement('option');
@@ -1342,12 +1342,12 @@ document.addEventListener('DOMContentLoaded', () => {
         if (options.isEditMode) {
             defaultOption.value = '--batch--';
             defaultOption.textContent = '-- 全部帳號 (僅編輯) --';
-            defaultOption.style.color = 'blue';
+            defaultOption.style.color = 'var(--ms-info)';
         } else {
             defaultOption.value = '--new--';
             defaultOption.textContent = '-- 新增帳號 --';
             defaultOption.style.fontStyle = 'italic';
-            defaultOption.style.color = '#0d6efd';
+            defaultOption.style.color = 'var(--ms-info)';
         }
         fragment.appendChild(defaultOption);
         sortedAccounts.forEach((name) => {

@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createStore, syncBasePrefix } = require('../storage.js');
+const { createStore, syncBasePrefix, readEventsCache, writeEventsCache } = require('../storage.js');
 
 function fakeStorage(entries) {
     const values = new Map(Object.entries(entries));
@@ -117,4 +117,29 @@ test('登出清除新舊帳號資料，重新搬移也不會還原', () => {
     }
     assert.equal(store.get(syncBasePrefix + 'uid-b'), '[2]');
     assert.equal(store.get('table_col_widths'), '[120]');
+});
+
+const keepEvents = (data) => data.filter((e) => e && typeof e.event === 'string');
+
+test('活動快取：寫入後可讀回，且寫入失敗不觸發錯誤提示', () => {
+    const storage = fakeStorage({});
+    let errors = 0;
+    const store = createStore(() => storage, () => { errors++; });
+    assert.equal(writeEventsCache(store, [{ event: 'A' }]), true);
+    assert.deepEqual(readEventsCache(store, keepEvents), [{ event: 'A' }]);
+    assert.equal(writeEventsCache(store, []), false);
+    const full = createStore(() => ({ setItem() { throw new Error('full'); } }), () => { errors++; });
+    assert.equal(writeEventsCache(full, [{ event: 'A' }]), false);
+    assert.equal(errors, 0);
+});
+
+test('活動快取：沒有、壞掉、非陣列、清理後為空都回傳 null 並清掉壞資料', () => {
+    const storage = fakeStorage({});
+    const store = createStore(() => storage, () => {});
+    assert.equal(readEventsCache(store, keepEvents), null);
+    for (const bad of ['{壞掉', '{"a":1}', '[1,2]']) {
+        storage.setItem('ms.gacha.eventsCache', bad);
+        assert.equal(readEventsCache(store, keepEvents), null);
+        assert.equal(storage.getItem('ms.gacha.eventsCache'), null);
+    }
 });

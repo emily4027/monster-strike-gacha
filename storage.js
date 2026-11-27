@@ -36,12 +36,13 @@
             get(key) {
                 try { return getStorage().getItem(storageKey(key)); } catch (e) { return null; }
             },
-            set(key, value) {
+            // options.silent：寫入失敗時不呼叫 onWriteError (給純快取用，失敗不需要打擾使用者)
+            set(key, value, options) {
                 try {
                     getStorage().setItem(storageKey(key), value);
                     return true;
                 } catch (e) {
-                    onWriteError(key, e);
+                    if (!(options && options.silent)) onWriteError(key, e);
                     return false;
                 }
             },
@@ -79,7 +80,36 @@
         };
     }
 
-    const api = { createStore, syncBasePrefix };
+    // 活動清單的本機快取 (只供開頁時快速顯示；不代表雲端最新資料，也不能用來當寫入依據)
+    const eventsCacheKey = 'eventsCache';
+
+    // 讀快取：JSON 可解析、是陣列、經 sanitize 後非空才回傳清單；否則清掉壞快取並回傳 null
+    function readEventsCache(store, sanitize) {
+        const raw = store.get(eventsCacheKey);
+        if (raw === null || raw === undefined) return null;
+        try {
+            const data = JSON.parse(raw);
+            if (!Array.isArray(data)) throw new Error('快取不是陣列');
+            const list = sanitize(data);
+            if (!Array.isArray(list) || list.length === 0) throw new Error('快取內容為空或無效');
+            return list;
+        } catch (e) {
+            store.remove(eventsCacheKey);
+            return null;
+        }
+    }
+
+    // 寫快取：只收非空陣列；任何失敗都靜默略過
+    function writeEventsCache(store, list) {
+        if (!Array.isArray(list) || list.length === 0) return false;
+        try {
+            return store.set(eventsCacheKey, JSON.stringify(list), { silent: true });
+        } catch (e) {
+            return false;
+        }
+    }
+
+    const api = { createStore, syncBasePrefix, eventsCacheKey, readEventsCache, writeEventsCache };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     else root.GachaStorage = api;
 })(this);

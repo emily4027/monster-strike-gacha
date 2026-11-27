@@ -802,6 +802,16 @@ document.addEventListener('DOMContentLoaded', () => {
         return newEventsAdded;
     }
 
+    // 開頁時讀本機快取當作活動清單 (僅供顯示，masterEventsReady 不受影響)；有效回傳 true
+    function loadEventsFromCache() {
+        const list = GachaStorage.readEventsCache(store, (data) => dedupeMasterEvents(data.filter(isValidEvent).map(normalizeMasterEvent)));
+        if (!list) return false;
+        masterEvents = list;
+        dateFilterDirty = true;
+        normalizeAllRecords();   // 讓舊名稱對照 (aliases) 立即生效
+        return true;
+    }
+
     // 載入靜態的 events.json (備援 / 初始資料)
     async function loadStaticEvents() {
         try {
@@ -809,10 +819,12 @@ document.addEventListener('DOMContentLoaded', () => {
             if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
             const data = await response.json();
             if (!Array.isArray(data)) throw new Error('載入的資料格式不正確');
+            if (masterEvents.length > 0) return;   // 雲端清單已先讀到，不能用備援資料覆蓋
             masterEvents = dedupeMasterEvents(data.filter(isValidEvent).map(normalizeMasterEvent));
             dateFilterDirty = true;
             normalizeAllRecords();   // 讓舊名稱對照 (aliases) 立即生效
             updateEventFormSelect(records);
+            renderAll();
         } catch (error) {
             console.warn('無法載入活動清單 (events.json):', error);
         }
@@ -837,6 +849,7 @@ document.addEventListener('DOMContentLoaded', () => {
             masterEventsReady = true;
             if (!list) return true;
             masterEvents = list;
+            GachaStorage.writeEventsCache(store, list);   // 只當開頁快取，不影響寫入判斷
             dateFilterDirty = true;
             normalizeAllRecords();
             renderAll();
@@ -883,6 +896,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             tx.set(ref, { events, updatedAt: window.serverTimestamp() });
         });
+        GachaStorage.writeEventsCache(store, events);   // 寫入雲端成功後同步更新本機快取
     }
 
     // 寫入活動清單失敗時的提示文字
@@ -2128,7 +2142,8 @@ document.addEventListener('DOMContentLoaded', () => {
         initFirebaseAuth();
         loadToolboxMenu();
 
-        await loadStaticEvents();
+        // 有有效的本機快取就同步使用；沒有才在畫面出現後再抓 events.json，不擋第一次畫面
+        const cachedEvents = loadEventsFromCache();
         renderAll();
         resetFormState();
         gachaFieldset.disabled = true;
@@ -2140,6 +2155,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // 雲端活動清單 (有資料時取代 events.json)，不阻塞畫面
         refreshMasterEventsFromCloud();
         loadCharacterPools();
+        if (!cachedEvents) loadStaticEvents();
     }
 
     store.migrate();

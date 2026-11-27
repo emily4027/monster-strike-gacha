@@ -599,3 +599,9 @@ tr[data-tag="orb"] { border-left: 5px solid #ffc107; }
     .data-actions .danger-zone { margin-left: 0; flex-basis: 100%; }
 }
 .form-actions > div { display: flex; flex-wrap: wrap; gap: var(--ms-sp-2); }
+
+/* 雲端狀態燈：JS 會重設 className 成 status-dot＋狀態，所以樣式掛在這些類別上 */
+.status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ms-text-faint); display: inline-block; flex: none; }
+.status-online { background: var(--ms-success); }
+.status-saving { background: var(--ms-warning); }
+.status-offline { background: var(--ms-text-faint); }

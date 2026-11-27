@@ -167,6 +167,33 @@ document.addEventListener('DOMContentLoaded', () => {
         toastTimer = setTimeout(() => toastMessage.classList.remove('show'), TOAST_DURATION_MS);
     }
 
+    // 本機儲存包裝：隱私模式或容量滿時 localStorage 會丟例外，
+    // 讀取失敗當作沒資料；寫入失敗提示一次，避免默默中斷流程
+    let storageWarned = false;
+    const store = {
+        get(key) { try { return localStorage.getItem(key); } catch (e) { return null; } },
+        set(key, value) {
+            try { localStorage.setItem(key, value); return true; } catch (e) {
+                console.error('本機儲存失敗', key, e);
+                if (!storageWarned) {
+                    storageWarned = true;
+                    showToast('⚠️ 這台裝置無法存到本機（可能是隱私模式或空間已滿），請登入雲端或下載備份', 'error');
+                }
+                return false;
+            }
+        },
+        remove(key) { try { localStorage.removeItem(key); } catch (e) { /* 刪不掉不影響資料 */ } },
+    };
+
+    // 沒被接住的非同步錯誤：提示使用者（10 秒內只提示一次，避免洗版）
+    let lastErrorToast = 0;
+    window.addEventListener('unhandledrejection', (e) => {
+        console.error('未處理的錯誤', e.reason);
+        if (Date.now() - lastErrorToast < 10000) return;
+        lastErrorToast = Date.now();
+        showToast('發生未預期的錯誤，剛才的操作可能沒完成，請重新整理後確認資料。', 'error');
+    });
+
     function downloadJson(data, fileName) {
         const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
         const a = document.createElement('a');
@@ -399,8 +426,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const getSharedEventsRef = () => window.doc(window.db, SHARED_COLLECTION, EVENTS_DOC_ID);
 
     // 「本機有還沒存到雲端的修改」標記：存檔時設定，雲端存檔成功後清除
-    const setUnsynced = (flag) => (flag ? localStorage.setItem(UNSYNCED_KEY, '1') : localStorage.removeItem(UNSYNCED_KEY));
-    const hasUnsynced = () => localStorage.getItem(UNSYNCED_KEY) === '1';
+    const setUnsynced = (flag) => (flag ? store.set(UNSYNCED_KEY, '1') : store.remove(UNSYNCED_KEY));
+    const hasUnsynced = () => store.get(UNSYNCED_KEY) === '1';
 
     const cloneRecords = (list) => JSON.parse(JSON.stringify(list));
 
@@ -409,13 +436,13 @@ document.addEventListener('DOMContentLoaded', () => {
     // 拿「同步基準、本機、雲端」三份比較，就知道哪一邊改了什麼，兩邊的修改都能保留。
     function readSyncBase(uid) {
         try {
-            const base = JSON.parse(localStorage.getItem(SYNC_BASE_PREFIX + uid));
+            const base = JSON.parse(store.get(SYNC_BASE_PREFIX + uid));
             return Array.isArray(base) ? base : null;
         } catch (e) {
             return null;
         }
     }
-    const writeSyncBase = (uid, list) => localStorage.setItem(SYNC_BASE_PREFIX + uid, JSON.stringify(list));
+    const writeSyncBase = (uid, list) => store.set(SYNC_BASE_PREFIX + uid, JSON.stringify(list));
 
     // 寫入雲端：雲端的 version / lastUpdated 和上次看到的一樣就直接寫入；
     // 不一樣代表其他裝置 (或其他分頁) 改過，先三方合併再寫入，不會覆蓋別人的修改。
@@ -452,7 +479,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 // 套用合併結果，同時保留存檔期間使用者又做的修改
                 records = mergeRecords(localSnapshot, records, result.written).records;
                 dateFilterDirty = true;
-                localStorage.setItem(LOCAL_RECORDS_KEY, JSON.stringify(records));
+                store.set(LOCAL_RECORDS_KEY, JSON.stringify(records));
                 renderAll();
                 showToast('雲端資料已被其他裝置更新，已自動合併兩邊的修改。' + (result.merge.conflicts > 0
                     ? `（${result.merge.conflicts} 筆兩邊都改過，採用這台的版本）`
@@ -470,11 +497,11 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // 記錄「本機紀錄目前屬於哪個雲端帳號」，用來偵測換帳號登入
-    const rememberUser = (uid) => localStorage.setItem(LAST_UID_KEY, uid);
+    const rememberUser = (uid) => store.set(LAST_UID_KEY, uid);
 
     // 新帳號雲端沒有資料、本機卻有紀錄時：若這些紀錄可能屬於另一個帳號，先詢問是否上傳
     function confirmUploadLocalRecords(uid) {
-        const lastUid = localStorage.getItem(LAST_UID_KEY);
+        const lastUid = store.get(LAST_UID_KEY);
         if (!lastUid || lastUid === uid) return true;
         return confirm(
             `本機還留著另一個帳號的 ${records.length} 筆紀錄，而目前登入的帳號在雲端還沒有資料。\n\n` +
@@ -488,8 +515,8 @@ document.addEventListener('DOMContentLoaded', () => {
         clearTimeout(saveTimeout);
         hasPendingCloudSave = false;
         sessionStorage.removeItem(OLD_DATA_CACHE_PREFIX + uid);
-        localStorage.removeItem(LOCAL_RECORDS_KEY);
-        localStorage.removeItem(SYNC_BASE_PREFIX + uid);
+        store.remove(LOCAL_RECORDS_KEY);
+        store.remove(SYNC_BASE_PREFIX + uid);
         setUnsynced(false);
         knownCloudStamp = null;
         records = [];
@@ -498,7 +525,8 @@ document.addEventListener('DOMContentLoaded', () => {
         resetFormState();
     }
 
-    const todayStamp = () => new Date().toISOString().split('T')[0];
+    // 本地日期 YYYY-MM-DD（toISOString 是 UTC，台灣早上 8 點前會變成前一天）
+    const todayStamp = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 
     // 讀取雲端紀錄 (不使用快取：快取會讓其他裝置的修改在這個分頁看不到，之後存檔又把它們覆蓋)
     async function loadFromCloud() {
@@ -530,7 +558,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     records = mergeRecords(oldBase, unsyncedLocal, cloudClean).records;
                 }
                 normalizeAllRecords();
-                localStorage.setItem(LOCAL_RECORDS_KEY, JSON.stringify(records));
+                store.set(LOCAL_RECORDS_KEY, JSON.stringify(records));
                 renderAll();
                 resetFormState();
                 if (!sameRecordSet(records, cloudClean)) saveData();
@@ -555,7 +583,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 } else {
                     records = [];
                     dateFilterDirty = true;
-                    localStorage.setItem(LOCAL_RECORDS_KEY, JSON.stringify(records));
+                    store.set(LOCAL_RECORDS_KEY, JSON.stringify(records));
                     setUnsynced(false);
                     renderAll();
                     resetFormState();
@@ -648,7 +676,7 @@ document.addEventListener('DOMContentLoaded', () => {
                             '有修改還沒存到雲端，登出後會從這台電腦清除。\n\n' +
                             '按「確定」：先下載備份再登出。\n按「取消」：不登出。'
                         )) return;
-                        downloadJson(records, `gacha_records_${new Date().toISOString().split('T')[0]}.json`);
+                        downloadJson(records, `gacha_records_${todayStamp()}.json`);
                     }
                     await window.signOut(window.firebaseAuth);
                     sessionStorage.removeItem(USER_CACHE_KEY);
@@ -683,7 +711,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // 統一儲存：一律存 LocalStorage；雲端模式再以 Debounce 寫入 Firestore
     function saveData() {
         dateFilterDirty = true;
-        localStorage.setItem(LOCAL_RECORDS_KEY, JSON.stringify(records));
+        store.set(LOCAL_RECORDS_KEY, JSON.stringify(records));
         setUnsynced(true);   // 雲端存檔成功後才清除
 
         // 雲端載入中：只存本機，載入完成後以雲端資料為準
@@ -698,14 +726,14 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function loadRecords() {
-        const raw = localStorage.getItem(LOCAL_RECORDS_KEY);
+        const raw = store.get(LOCAL_RECORDS_KEY);
         let stored = null;
         if (raw) {
             try {
                 stored = JSON.parse(raw);
             } catch (e) {
                 console.warn('本機紀錄格式損毀，已另存備份', e);
-                localStorage.setItem(LOCAL_RECORDS_KEY + '_corrupt_backup', raw);
+                store.set(LOCAL_RECORDS_KEY + '_corrupt_backup', raw);
             }
         }
 
@@ -714,7 +742,7 @@ document.addEventListener('DOMContentLoaded', () => {
             normalizeAllRecords();
         } else {
             records = [];
-            localStorage.setItem(LOCAL_RECORDS_KEY, JSON.stringify(records));
+            store.set(LOCAL_RECORDS_KEY, JSON.stringify(records));
         }
     }
 
@@ -941,7 +969,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function readColWidths() {
         try {
-            const saved = JSON.parse(localStorage.getItem(COL_WIDTHS_KEY));
+            const saved = JSON.parse(store.get(COL_WIDTHS_KEY));
             const widths = { ...DEFAULT_COL_WIDTHS };
             if (saved && typeof saved === 'object') {
                 Object.keys(widths).forEach((k) => {
@@ -958,8 +986,8 @@ document.addEventListener('DOMContentLoaded', () => {
     function writeColWidths(widths) {
         try {
             const custom = Object.keys(widths).some((k) => widths[k] !== DEFAULT_COL_WIDTHS[k]);
-            if (custom) localStorage.setItem(COL_WIDTHS_KEY, JSON.stringify(widths));
-            else localStorage.removeItem(COL_WIDTHS_KEY);
+            if (custom) store.set(COL_WIDTHS_KEY, JSON.stringify(widths));
+            else store.remove(COL_WIDTHS_KEY);
         } catch (e) { /* 存不了就只在這次開啟期間有效 */ }
     }
 
@@ -1875,7 +1903,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         exportButton.addEventListener('click', () => {
             if (records.length === 0) { showToast('目前沒有資料可匯出', 'info'); return; }
-            downloadJson(records, `gacha_records_${new Date().toISOString().split('T')[0]}.json`);
+            downloadJson(records, `gacha_records_${todayStamp()}.json`);
             showToast('備份已下載！', 'success');
         });
 
@@ -2055,7 +2083,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
                 return newEvt;
             });
-            downloadJson(enrichedEvents, `events_list_${new Date().toISOString().split('T')[0]}.json`);
+            downloadJson(enrichedEvents, `events_list_${todayStamp()}.json`);
             showToast(`已匯出活動清單！(共 ${enrichedEvents.length} 筆)`, 'success');
         });
     }

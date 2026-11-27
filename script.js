@@ -42,8 +42,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const CHARACTER_FIXES_DOC_ID = 'characters';         // shared/characters：角色圖鑑的名稱修正 (只讀)
     const ADMINS_COLLECTION = 'admins';                  // admins/{uid}：存在即為管理員
 
-    // 懸浮工具箱：工具清單讀取工具箱的 tools.js，讀不到時保留 index.html 裡寫死的連結
-    const TOOLBOX_TOOLS_URL = 'https://emily4027.github.io/monster-strike-toolbox/tools.js';
+    // 懸浮工具箱：選單重建交給共用檔 shared.js，讀不到時保留 index.html 裡寫死的連結
     const THIS_TOOL_ID = 'gacha';
 
     // 角色圖鑑的卡池 (活動 → 可以抽到的角色)，同網域；index.html 也從這裡載入 pools.js
@@ -403,20 +402,42 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // 等待 Firebase SDK 與 Firestore 函式就緒
-    async function waitForFirebaseServices() {
-        for (let i = 0; i < FIREBASE_WAIT_RETRIES; i++) {
-            if (window.db && window.doc && window.getDoc) return true;
-            await new Promise((resolve) => setTimeout(resolve, 100));
+    // 共用檔 shared.js 的 PATHS；沒載入時為 null，各路徑退回自己拼的原字串（結果相同）
+    const sharedPaths = () => (window.MSShared && window.MSShared.PATHS) || null;
+
+    // 輪詢等待：有共用檔就用 MSShared.waitFor，否則退回簡單輪詢（間隔 100ms、最多 5 秒）
+    function pollUntil(check) {
+        if (window.MSShared && window.MSShared.waitFor) {
+            return window.MSShared.waitFor(check, { interval: 100, timeout: FIREBASE_WAIT_RETRIES * 100 });
         }
-        return false;
+        return new Promise((resolve) => {
+            let tries = 0;
+            const tick = () => {
+                if (check()) return resolve(true);
+                if (++tries >= FIREBASE_WAIT_RETRIES) return resolve(false);
+                setTimeout(tick, 100);
+            };
+            tick();
+        });
+    }
+
+    function waitForFirebaseServices() {
+        return pollUntil(() => window.db && window.doc && window.getDoc);
     }
 
     function getCloudDocRef() {
         const appId = window.envAppId || 'default-app-id';
-        return window.doc(window.db, 'artifacts', appId, 'users', currentUser.uid, 'data', 'gacha_records');
+        const p = sharedPaths();
+        const path = p ? p.gachaRecords(appId, currentUser.uid)
+            : ['artifacts', appId, 'users', currentUser.uid, 'data', 'gacha_records'];
+        return window.doc(window.db, ...path);
     }
 
-    const getSharedEventsRef = () => window.doc(window.db, SHARED_COLLECTION, EVENTS_DOC_ID);
+    const sharedEventsPath = () => { const p = sharedPaths(); return p ? p.sharedEvents : [SHARED_COLLECTION, EVENTS_DOC_ID]; };
+    const sharedCharactersPath = () => { const p = sharedPaths(); return p ? p.sharedCharacters : [SHARED_COLLECTION, CHARACTER_FIXES_DOC_ID]; };
+    const adminPath = (uid) => { const p = sharedPaths(); return p ? p.admin(uid) : [ADMINS_COLLECTION, uid]; };
+
+    const getSharedEventsRef = () => window.doc(window.db, ...sharedEventsPath());
 
     // 「本機有還沒存到雲端的修改」標記：存檔時設定，雲端存檔成功後清除
     const setUnsynced = (flag) => (flag ? store.set(UNSYNCED_KEY, '1') : store.remove(UNSYNCED_KEY));
@@ -608,7 +629,7 @@ document.addEventListener('DOMContentLoaded', () => {
     async function checkAdminStatus(user) {
         try {
             if (!(await waitForFirebaseServices())) throw new Error('Firebase not ready');
-            const snap = await window.getDoc(window.doc(window.db, ADMINS_COLLECTION, user.uid));
+            const snap = await window.getDoc(window.doc(window.db, ...adminPath(user.uid)));
             setAdminMode(snap.exists());
         } catch (error) {
             console.warn('[ADMIN] 無法確認管理員身分，視為一般使用者。', error);
@@ -1724,7 +1745,7 @@ document.addEventListener('DOMContentLoaded', () => {
         //   紀錄裡寫錯的名稱改成正確名稱 (normalizeAllRecords，有改到時照常存檔、同步雲端)，「之前記過」也用修正後的名稱
         try {
             if (!lib.readNameFixes || !(await waitForFirebaseServices())) return;
-            const snap = await window.getDoc(window.doc(window.db, SHARED_COLLECTION, CHARACTER_FIXES_DOC_ID));
+            const snap = await window.getDoc(window.doc(window.db, ...sharedCharactersPath()));
             characterNameFixes = lib.readNameFixes(snap.exists() ? snap.data() : null);
             if (characterNameFixes.renames.size > 0) {
                 normalizeAllRecords();
@@ -2104,32 +2125,11 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
 
-    // 懸浮工具箱：載入工具箱的 tools.js (window.MS_TOOLS) 後重建工具連結。
-    // 用動態載入，不擋住頁面啟動；讀不到或格式不對就維持 index.html 裡的連結
-    function renderToolboxMenu() {
-        const list = document.querySelector('.toolbox-items-list');
-        const tools = Array.isArray(window.MS_TOOLS) ? window.MS_TOOLS : [];
-        const valid = tools.filter((t) => t && typeof t.name === 'string' && t.name
-            && typeof t.url === 'string' && /^https:\/\//.test(t.url));
-        if (!list || valid.length === 0) return;
-
-        const home = list.querySelector('.toolbox-home');
-        const links = valid.map((t) => {
-            const active = t.id === THIS_TOOL_ID;
-            const emoji = typeof t.emoji === 'string' ? t.emoji + ' ' : '';
-            return `<a href="${escapeHtml(t.url)}" class="toolbox-item${active ? ' active' : ''}">`
-                + `${escapeHtml(emoji + t.name)}${active ? ' (現行)' : ''}</a>`;
-        }).join('');
-        list.innerHTML = (home ? home.outerHTML : '') + links;
-    }
-
+    // 懸浮工具箱：選單重建交給共用檔 shared.js（動態載入 tools.js，不擋頁面啟動）；
+    // 共用檔沒載入就維持 index.html 裡寫死的連結
     function loadToolboxMenu() {
-        const script = document.createElement('script');
-        script.src = TOOLBOX_TOOLS_URL;
-        script.async = true;
-        script.onload = renderToolboxMenu;
-        script.onerror = () => console.warn('[TOOLBOX] 讀不到工具箱的 tools.js，使用內建連結');
-        document.head.appendChild(script);
+        if (window.MSShared && window.MSShared.loadToolboxMenu) window.MSShared.loadToolboxMenu(THIS_TOOL_ID);
+        else console.warn('[TOOLBOX] 共用檔 shared.js 沒載入，使用內建連結');
     }
 
 

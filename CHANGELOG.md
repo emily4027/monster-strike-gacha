@@ -3,6 +3,13 @@
 本專案所有重大變更都會記錄於此文件。
 格式參考 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)。
 
+## [1.9.5] - 2026-11-28
+
+### 變更 (Changed)
+- Firebase 設定與初始化改用工具箱共用的 `shared/firebase.js`，刪除本專案自己的設定副本；`window` 上的 Firebase 全域名稱不變。
+- 懸浮工具箱選單、等待 Firebase 就緒、Firestore 文件路徑 (活動清單、角色名稱修正、管理員、抽卡紀錄) 改用 `shared/shared.js`，刪除本專案自己的選單重建函式與 `TOOLBOX_TOOLS_URL`。
+- `shared.js` 讀不到時頁面照常運作：選單維持 HTML 內建連結 (console 警告)、等待退回簡單輪詢、路徑退回原字串。
+
 ## [1.9.4] - 2026-11-28
 
 ### 變更 (Changed)

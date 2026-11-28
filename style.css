@@ -18,7 +18,35 @@
 /* 背景裝飾 */
 
 .main-container {
-    max-width: 1200px;
+    max-width: 1600px;
+}
+/* 桌機：右側留一條給右下角的懸浮按鈕，不蓋到內容；
+   夠寬時左右對稱，不夠寬時內容靠左、按鈕落在右側空白 */
+@media (min-width: 992px) {
+    .main-container {
+        width: auto;
+        margin-left: auto;
+        margin-right: max(132px, calc((100% - 1600px) / 2));
+    }
+}
+/* 平板：右側留不出空間，懸浮按鈕改成跟手機一樣的底部列 */
+@media (min-width: 768px) and (max-width: 991.98px) {
+    .ms-has-dock { --ms-dock-h: 64px; }
+    .main-container { max-width: none; }
+    .ms-float {
+        left: 0;
+        right: 0;
+        bottom: 0;
+        flex-direction: row-reverse;
+        justify-content: center;
+        align-items: stretch;
+        padding: var(--ms-sp-2) var(--ms-sp-3);
+        background: color-mix(in srgb, var(--ms-surface) 88%, transparent);
+        backdrop-filter: blur(10px);
+        border-top: 1px solid var(--ms-border);
+    }
+    .ms-float > a, .ms-float > .toolbox-menu-wrapper { flex: 1 1 0; max-width: 200px; box-shadow: none; }
+    .ms-float .toolbox-main-btn { box-shadow: none; }
 }
 
 /* --- App Header & 標題 --- */
@@ -404,3 +432,41 @@ tr[data-tag="orb"] { border-left: 5px solid #ffc107; }
     .data-actions .danger-zone { margin-left: 0; flex-basis: 100%; }
 }
 .form-actions > div { display: flex; flex-wrap: wrap; gap: var(--ms-sp-2); }
+
+/* 桌機統計儀表板：5 張卡片排滿不留空格；
+   1440 以上排 4 欄，帳號與類型比例上下疊，活動與趨勢清單撐滿高度 */
+@media (min-width: 1200px) {
+    #stats-dashboard {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        grid-template-areas: "filter account event" "share trend trend";
+    }
+    .stat-card { min-width: 0; }
+    .stat-card.filter-card { grid-area: filter; }
+    #account-stats { grid-area: account; }
+    #event-stats { grid-area: event; }
+    #trend-stats { grid-area: trend; }
+    #tag-share-stats { grid-area: share; }
+}
+@media (min-width: 1440px) {
+    #stats-dashboard {
+        grid-template-columns: 1.1fr 1fr 1.4fr 1.4fr;
+        grid-template-rows: auto 1fr;
+        grid-template-areas: "filter account event trend" "filter share event trend";
+    }
+    #event-stats, #trend-stats {
+        display: flex;
+        flex-direction: column;
+    }
+    #event-stats-content, .trend-list {
+        flex: 1 1 0;
+        min-height: 250px;
+        max-height: none;
+    }
+}
+
+/* 寬螢幕：表單欄位排成一列，依內容長短分寬度 */
+@media (min-width: 1600px) {
+    #gacha-fieldset > .col-md-3 { flex: 1.6 1 0; width: auto; }
+    #gacha-fieldset > .col-md-6 { flex: 4 1 0; width: auto; }
+    #gacha-fieldset > #account-field-container { flex-grow: 1.9; }
+}

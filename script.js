@@ -991,28 +991,29 @@ document.addEventListener('DOMContentLoaded', () => {
     // ---- 歷史紀錄表格：拖曳表頭右側的分隔線調整欄寬 ----
     // 欄寬記在 localStorage (只是這個瀏覽器的顯示偏好，不同步到雲端)；讀寫失敗就用預設寬度
     const DEFAULT_COL_WIDTHS = { date: 110, event: 260, account: 90, pulls: 70, notes: 300, actions: 100 };
+    // 寬螢幕的預設寬度：活動名稱與帳號多給一些，不會全部拉到「獲得角色」
+    const WIDE_COL_WIDTHS = { ...DEFAULT_COL_WIDTHS, date: 120, event: 420, account: 150, pulls: 90, actions: 110 };
+    const WIDE_TABLE_WIDTH = 1300;
     const MIN_COL_WIDTH = 48;
 
+    // 只回傳使用者調整過的欄；等於預設值的視為沒調整 (存檔格式不變：六欄都存)
     function readColWidths() {
+        const custom = {};
         try {
             const saved = JSON.parse(store.get(COL_WIDTHS_KEY));
-            const widths = { ...DEFAULT_COL_WIDTHS };
             if (saved && typeof saved === 'object') {
-                Object.keys(widths).forEach((k) => {
-                    const w = Number(saved[k]);
-                    if (Number.isFinite(w) && w >= MIN_COL_WIDTH && w <= 2000) widths[k] = Math.round(w);
+                Object.keys(DEFAULT_COL_WIDTHS).forEach((k) => {
+                    const w = Math.round(Number(saved[k]));
+                    if (Number.isFinite(w) && w >= MIN_COL_WIDTH && w <= 2000 && w !== DEFAULT_COL_WIDTHS[k]) custom[k] = w;
                 });
             }
-            return widths;
-        } catch (e) {
-            return { ...DEFAULT_COL_WIDTHS };
-        }
+        } catch (e) { /* 讀不到就用預設寬度 */ }
+        return custom;
     }
 
-    function writeColWidths(widths) {
+    function writeColWidths(custom) {
         try {
-            const custom = Object.keys(widths).some((k) => widths[k] !== DEFAULT_COL_WIDTHS[k]);
-            if (custom) store.set(COL_WIDTHS_KEY, JSON.stringify(widths));
+            if (Object.keys(custom).length > 0) store.set(COL_WIDTHS_KEY, JSON.stringify({ ...DEFAULT_COL_WIDTHS, ...custom }));
             else store.remove(COL_WIDTHS_KEY);
         } catch (e) { /* 存不了就只在這次開啟期間有效 */ }
     }
@@ -1023,13 +1024,19 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!table) return;
         const cols = [...table.querySelectorAll('col[data-col]')];
         const headers = [...table.querySelectorAll('thead th')];
-        let widths = readColWidths();
+        let custom = readColWidths();
+        // 目前各欄寬度：調整過的用調整值，其餘用預設 (依表格外框寬窄選一組)
+        const getWidths = () => ({
+            ...(table.parentElement.clientWidth >= WIDE_TABLE_WIDTH ? WIDE_COL_WIDTHS : DEFAULT_COL_WIDTHS),
+            ...custom
+        });
 
         // 各欄照設定的寬度；加總比外框窄時，多出來的寬度全部給「獲得角色」，
         // 其他欄就會剛好是拖出來的寬度 (分隔線跟著滑鼠走)
         const FILL_COL = 'notes';
         const BORDER_ALLOWANCE = 6;
         const apply = () => {
+            const widths = getWidths();
             const total = Object.values(widths).reduce((a, b) => a + b, 0);
             // 扣掉 BORDER_ALLOWANCE：每列左邊的標籤色條 (5px) 會讓表格實際寬度多幾 px，避免出現一點點橫向捲軸
             const extra = Math.max(0, (table.parentElement.clientWidth || 0) - total - BORDER_ALLOWANCE);
@@ -1038,7 +1045,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 col.style.width = (widths[k] + (k === FILL_COL ? extra : 0)) + 'px';
             });
             table.style.width = (total + extra) + 'px';
-            if (resetBtn) resetBtn.hidden = !Object.keys(widths).some((k) => widths[k] !== DEFAULT_COL_WIDTHS[k]);
+            if (resetBtn) resetBtn.hidden = Object.keys(custom).length === 0;
         };
 
         headers.forEach((th, i) => {
@@ -1053,13 +1060,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 e.preventDefault();
                 const startX = e.clientX;
                 // 「獲得角色」畫面上可能比設定值寬 (補滿外框)，從畫面上的寬度開始拖才不會跳一下
-                const startWidth = key === FILL_COL ? Math.round(th.getBoundingClientRect().width) : widths[key];
+                const startWidth = key === FILL_COL ? Math.round(th.getBoundingClientRect().width) : getWidths()[key];
                 try { handle.setPointerCapture(e.pointerId); } catch (err) { /* 拿不到 capture 也照樣可以拖 */ }
                 handle.classList.add('is-dragging');
                 document.body.classList.add('col-resizing');
 
                 const onMove = (ev) => {
-                    widths[key] = Math.max(MIN_COL_WIDTH, Math.round(startWidth + ev.clientX - startX));
+                    custom[key] = Math.max(MIN_COL_WIDTH, Math.round(startWidth + ev.clientX - startX));
                     apply();
                 };
                 const onUp = () => {
@@ -1068,7 +1075,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     handle.removeEventListener('pointercancel', onUp);
                     handle.classList.remove('is-dragging');
                     document.body.classList.remove('col-resizing');
-                    writeColWidths(widths);
+                    writeColWidths(custom);
                 };
                 handle.addEventListener('pointermove', onMove);
                 handle.addEventListener('pointerup', onUp);
@@ -1076,21 +1083,23 @@ document.addEventListener('DOMContentLoaded', () => {
             });
 
             handle.addEventListener('dblclick', () => {
-                widths[key] = DEFAULT_COL_WIDTHS[key];
+                delete custom[key];
                 apply();
-                writeColWidths(widths);
+                writeColWidths(custom);
             });
         });
 
         if (resetBtn) {
             resetBtn.addEventListener('click', () => {
-                widths = { ...DEFAULT_COL_WIDTHS };
+                custom = {};
                 apply();
-                writeColWidths(widths);
+                writeColWidths(custom);
             });
         }
         // 視窗大小改變 (旋轉手機、拉視窗) 時重新補滿外框
         window.addEventListener('resize', apply);
+        // 紀錄變多出現直向捲軸時外框內寬會變小，也要重算，否則會多出橫向捲軸
+        if (typeof ResizeObserver === 'function') new ResizeObserver(apply).observe(table.parentElement);
         apply();
     }
 

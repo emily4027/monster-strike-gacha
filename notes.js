@@ -108,6 +108,22 @@
         }, 0);
     }
 
+    // 各角色抽到的總隻數：回傳 [{ name, count }]，由多到少；寶珠紀錄與不是角色的內容不算 (規則同 countCharacters)
+    //   同名編號與註記合併計算：「亞森-2(擊種)」算「亞森」；讀不到 pools.js 時照原名稱分開算
+    function rankCharacters(records) {
+        const split = getSplitCharacterName();
+        const totals = new Map();
+        (Array.isArray(records) ? records : []).forEach((r) => {
+            if (!r || r.tag === 'orb') return;
+            parseCharacterList(getCleanNotes(r.notes), '').forEach(({ name, count }) => {
+                if (countCharacters(name) === 0) return;
+                const base = (split && split(name).base) || name;
+                totals.set(base, (totals.get(base) || 0) + count);
+            });
+        });
+        return [...totals].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count);
+    }
+
     // 角色名稱修正 (角色圖鑑管理員的 shared/characters)：把 notes 裡的名稱換成修正後的名稱
     //   rename(名稱) → 修正後的名稱 (不用改時回傳原名稱)
     //   果實分配的同名編號與註記會保留：「砲姐-2(擊種)」→「御坂美琴-2(擊種)」
@@ -138,7 +154,7 @@
         return formatCharacterString(list.map((c) => (c.count > 1 ? `${c.name}*${c.count}` : c.name)).join('、'), tag);
     }
 
-    const api = { getCleanNotes, parseCharacterList, formatCharacterString, countCharacters, renameCharacters };
+    const api = { getCleanNotes, parseCharacterList, formatCharacterString, countCharacters, rankCharacters, renameCharacters };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     else root.GachaNotes = api;
 })(this);

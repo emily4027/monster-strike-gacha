@@ -3,7 +3,7 @@
 // 改動格式化規則時，這裡的範例要一起確認果實分配那邊還能正確解析。
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { getCleanNotes, parseCharacterList, formatCharacterString, countCharacters, renameCharacters } = require('../notes.js');
+const { getCleanNotes, parseCharacterList, formatCharacterString, countCharacters, rankCharacters, renameCharacters } = require('../notes.js');
 
 const same = (inputs, expected) => {
     for (const s of inputs) assert.equal(formatCharacterString(s), expected, JSON.stringify(s));
@@ -140,4 +140,29 @@ test('名稱修正：新名稱的空白拿掉；沒有要改時原樣回傳；�
 test('名稱修正：改完的格式和果實分配解析的格式一致 (算隻數不變)', () => {
     const before = '砲姐*2、御坂美琴、羌廆';
     assert.equal(countCharacters(renameCharacters(before, 'collab', fix)), countCharacters(before));
+});
+
+test('rankCharacters：跨紀錄加總、由多到少', () => {
+    assert.deepEqual(rankCharacters([
+        { tag: 'honke', notes: '亞森、尼奧*2' },
+        { tag: 'free', notes: '30抽 亞森*3' }
+    ]), [{ name: '亞森', count: 4 }, { name: '尼奧', count: 2 }]);
+});
+
+test('rankCharacters：寶珠、不是角色的內容、沒有內容都不算', () => {
+    assert.deepEqual(rankCharacters([
+        { tag: 'orb', notes: '亞森' }, { tag: 'honke', notes: '無' }, { tag: 'collab', notes: '11顆、3抽' },
+        { tag: 'honke', notes: '' }, { tag: 'honke' }, null
+    ]), []);
+    assert.deepEqual(rankCharacters(undefined), []);
+});
+
+test('rankCharacters：總數等於 countCharacters 加總', () => {
+    const notes = ['亞森-2(擊種)、亞森*2', '虹夏、喜多*2、11顆'];
+    const total = rankCharacters(notes.map((n) => ({ tag: 'collab', notes: n }))).reduce((s, c) => s + c.count, 0);
+    assert.equal(total, notes.reduce((s, n) => s + countCharacters(n), 0));
+});
+
+test('rankCharacters：同名編號與註記合併到同一個角色', () => {
+    assert.deepEqual(rankCharacters([{ tag: 'collab', notes: '亞森-2(擊種)、亞森*2' }]), [{ name: '亞森', count: 3 }]);
 });

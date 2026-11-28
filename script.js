@@ -23,7 +23,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // 純函式放在 sync.js、notes.js (有自動化測試，見 tests/)
     const { cloudStampOf, sameStamp, sameRecordSet, countChanges, mergeRecords } = window.GachaSync;
-    const { getCleanNotes, parseCharacterList, formatCharacterString, countCharacters, renameCharacters } = window.GachaNotes;
+    const { getCleanNotes, parseCharacterList, formatCharacterString, countCharacters, rankCharacters, renameCharacters } = window.GachaNotes;
     const { createStore, syncBasePrefix: SYNC_BASE_PREFIX } = window.GachaStorage;
 
     // =====================================================
@@ -991,29 +991,28 @@ document.addEventListener('DOMContentLoaded', () => {
     // ---- 歷史紀錄表格：拖曳表頭右側的分隔線調整欄寬 ----
     // 欄寬記在 localStorage (只是這個瀏覽器的顯示偏好，不同步到雲端)；讀寫失敗就用預設寬度
     const DEFAULT_COL_WIDTHS = { date: 110, event: 260, account: 90, pulls: 70, notes: 300, actions: 100 };
-    // 寬螢幕的預設寬度：活動名稱與帳號多給一些，不會全部拉到「獲得角色」
-    const WIDE_COL_WIDTHS = { ...DEFAULT_COL_WIDTHS, date: 120, event: 420, account: 150, pulls: 90, actions: 110 };
-    const WIDE_TABLE_WIDTH = 1300;
     const MIN_COL_WIDTH = 48;
 
-    // 只回傳使用者調整過的欄；等於預設值的視為沒調整 (存檔格式不變：六欄都存)
     function readColWidths() {
-        const custom = {};
         try {
             const saved = JSON.parse(store.get(COL_WIDTHS_KEY));
+            const widths = { ...DEFAULT_COL_WIDTHS };
             if (saved && typeof saved === 'object') {
-                Object.keys(DEFAULT_COL_WIDTHS).forEach((k) => {
-                    const w = Math.round(Number(saved[k]));
-                    if (Number.isFinite(w) && w >= MIN_COL_WIDTH && w <= 2000 && w !== DEFAULT_COL_WIDTHS[k]) custom[k] = w;
+                Object.keys(widths).forEach((k) => {
+                    const w = Number(saved[k]);
+                    if (Number.isFinite(w) && w >= MIN_COL_WIDTH && w <= 2000) widths[k] = Math.round(w);
                 });
             }
-        } catch (e) { /* 讀不到就用預設寬度 */ }
-        return custom;
+            return widths;
+        } catch (e) {
+            return { ...DEFAULT_COL_WIDTHS };
+        }
     }
 
-    function writeColWidths(custom) {
+    function writeColWidths(widths) {
         try {
-            if (Object.keys(custom).length > 0) store.set(COL_WIDTHS_KEY, JSON.stringify({ ...DEFAULT_COL_WIDTHS, ...custom }));
+            const custom = Object.keys(widths).some((k) => widths[k] !== DEFAULT_COL_WIDTHS[k]);
+            if (custom) store.set(COL_WIDTHS_KEY, JSON.stringify(widths));
             else store.remove(COL_WIDTHS_KEY);
         } catch (e) { /* 存不了就只在這次開啟期間有效 */ }
     }
@@ -1024,19 +1023,13 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!table) return;
         const cols = [...table.querySelectorAll('col[data-col]')];
         const headers = [...table.querySelectorAll('thead th')];
-        let custom = readColWidths();
-        // 目前各欄寬度：調整過的用調整值，其餘用預設 (依表格外框寬窄選一組)
-        const getWidths = () => ({
-            ...(table.parentElement.clientWidth >= WIDE_TABLE_WIDTH ? WIDE_COL_WIDTHS : DEFAULT_COL_WIDTHS),
-            ...custom
-        });
+        let widths = readColWidths();
 
         // 各欄照設定的寬度；加總比外框窄時，多出來的寬度全部給「獲得角色」，
         // 其他欄就會剛好是拖出來的寬度 (分隔線跟著滑鼠走)
         const FILL_COL = 'notes';
         const BORDER_ALLOWANCE = 6;
         const apply = () => {
-            const widths = getWidths();
             const total = Object.values(widths).reduce((a, b) => a + b, 0);
             // 扣掉 BORDER_ALLOWANCE：每列左邊的標籤色條 (5px) 會讓表格實際寬度多幾 px，避免出現一點點橫向捲軸
             const extra = Math.max(0, (table.parentElement.clientWidth || 0) - total - BORDER_ALLOWANCE);
@@ -1045,7 +1038,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 col.style.width = (widths[k] + (k === FILL_COL ? extra : 0)) + 'px';
             });
             table.style.width = (total + extra) + 'px';
-            if (resetBtn) resetBtn.hidden = Object.keys(custom).length === 0;
+            if (resetBtn) resetBtn.hidden = !Object.keys(widths).some((k) => widths[k] !== DEFAULT_COL_WIDTHS[k]);
         };
 
         headers.forEach((th, i) => {
@@ -1060,13 +1053,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 e.preventDefault();
                 const startX = e.clientX;
                 // 「獲得角色」畫面上可能比設定值寬 (補滿外框)，從畫面上的寬度開始拖才不會跳一下
-                const startWidth = key === FILL_COL ? Math.round(th.getBoundingClientRect().width) : getWidths()[key];
+                const startWidth = key === FILL_COL ? Math.round(th.getBoundingClientRect().width) : widths[key];
                 try { handle.setPointerCapture(e.pointerId); } catch (err) { /* 拿不到 capture 也照樣可以拖 */ }
                 handle.classList.add('is-dragging');
                 document.body.classList.add('col-resizing');
 
                 const onMove = (ev) => {
-                    custom[key] = Math.max(MIN_COL_WIDTH, Math.round(startWidth + ev.clientX - startX));
+                    widths[key] = Math.max(MIN_COL_WIDTH, Math.round(startWidth + ev.clientX - startX));
                     apply();
                 };
                 const onUp = () => {
@@ -1075,7 +1068,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     handle.removeEventListener('pointercancel', onUp);
                     handle.classList.remove('is-dragging');
                     document.body.classList.remove('col-resizing');
-                    writeColWidths(custom);
+                    writeColWidths(widths);
                 };
                 handle.addEventListener('pointermove', onMove);
                 handle.addEventListener('pointerup', onUp);
@@ -1083,17 +1076,17 @@ document.addEventListener('DOMContentLoaded', () => {
             });
 
             handle.addEventListener('dblclick', () => {
-                delete custom[key];
+                widths[key] = DEFAULT_COL_WIDTHS[key];
                 apply();
-                writeColWidths(custom);
+                writeColWidths(widths);
             });
         });
 
         if (resetBtn) {
             resetBtn.addEventListener('click', () => {
-                custom = {};
+                widths = { ...DEFAULT_COL_WIDTHS };
                 apply();
-                writeColWidths(custom);
+                writeColWidths(widths);
             });
         }
         // 視窗大小改變 (旋轉手機、拉視窗) 時重新補滿外框
@@ -1166,6 +1159,23 @@ document.addEventListener('DOMContentLoaded', () => {
         $('tag-share-stats').innerHTML = html;
     }
 
+    // 抽到最多的角色：跟著篩選條件，只列前 CHAR_RANK_LIMIT 名
+    const CHAR_RANK_LIMIT = 20;
+    function renderCharRankStats(filteredRecords) {
+        const ranked = rankCharacters(filteredRecords).slice(0, CHAR_RANK_LIMIT);
+        const max = ranked.length > 0 ? ranked[0].count : 0;
+        let html = '<h5><i class="bi bi-trophy-fill"></i> 抽到最多的角色</h5>';
+        if (ranked.length === 0) {
+            html += '<p><i>尚無資料</i></p>';
+        } else {
+            html += '<div class="trend-list">' + ranked.map(({ name, count }) =>
+                `<div class="trend-row"><span class="trend-label char-rank-name" title="${escapeHtml(name)}">${escapeHtml(name)}</span>`
+                + `<span class="trend-track"><span class="trend-bar" style="width: ${Math.max(2, Math.round(count / max * 100))}%"></span></span>`
+                + `<span class="trend-value">${count.toLocaleString()} 隻</span></div>`).join('') + '</div>';
+        }
+        $('char-rank-stats').innerHTML = html;
+    }
+
     function calculateStats(filteredRecords) {
         const totalPulls = filteredRecords.reduce((sum, record) => sum + record.pulls, 0);
         $('total-pulls').textContent = totalPulls.toLocaleString();
@@ -1228,6 +1238,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         renderTrendStats(filteredRecords);
         renderTagShareStats(filteredRecords);
+        renderCharRankStats(filteredRecords);
     }
 
     function updateEventFormSelect(recordsToUse) {

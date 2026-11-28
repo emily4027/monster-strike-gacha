@@ -91,3 +91,9 @@ test('三方合併：沒有同步基準 (第一次) 時兩邊都保留', () => {
     const m = mergeRecords([], [rec(1)], [rec(2)]);
     assert.deepEqual(m.records.map((r) => r.id).sort(), [1, 2]);
 });
+
+test('三方合併：上傳成功但沒收到回應、之後又改過，不會變成兩筆', () => {
+    const m = mergeRecords([], [rec(3, { pulls: 20 })], [rec(3)]);
+    assert.equal(m.records.length, 1);
+    assert.equal(m.records[0].pulls, 20);
+});

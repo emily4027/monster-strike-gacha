@@ -26,6 +26,8 @@
     const recordKey = (r) => { const { id, ...rest } = r; return stableStringify(rest); };
     const sameRecord = (a, b) => (a === undefined || b === undefined) ? a === b : recordKey(a) === recordKey(b);
 
+    const sameSlot = (a, b) => a.date === b.date && a.event === b.event && a.account === b.account;
+
     // 兩份紀錄清單內容是否完全相同 (不看順序)
     function sameRecordSet(a, b) {
         if (a.length !== b.length) return false;
@@ -45,7 +47,8 @@
     //   只有一邊改了 (含刪除)      → 採用改了的那邊
     //   兩邊都改了同一筆           → 以本機 (正在存檔的這台) 為準
     //   一邊刪除、另一邊修改       → 保留修改後的紀錄
-    //   兩邊新增的紀錄 id 剛好相同 → 兩筆都保留 (雲端那筆換新 id；只有這種情況會改 id)
+    //   兩邊新增的紀錄 id 剛好相同 → 兩筆都保留 (雲端那筆換新 id；只有這種情況會改 id)；
+    //     但日期、活動、帳號都相同就是同一筆 (例如上傳成功但沒收到回應，之後又改過) → 以本機為準
     // 注意：果實分配用紀錄 id 記住匯入來源，其他地方不要更改既有紀錄的 id
     //   兩邊輸入了內容完全相同的紀錄 → 只留一筆
     function mergeRecords(base, local, remote) {
@@ -64,7 +67,7 @@
             else if (sameRecord(l, b)) { if (r) merged.push(r); }
             else if (sameRecord(r, b)) { if (l) merged.push(l); }
             else if (!l || !r) { merged.push(l || r); }
-            else if (!b) {
+            else if (!b && !sameSlot(l, r)) {
                 merged.push(l);
                 while (usedIds.has(nextId)) nextId++;
                 usedIds.add(nextId);
@@ -79,7 +82,215 @@
         };
     }
 
-    const api = { cloudStampOf, sameStamp, stableStringify, recordKey, sameRecord, sameRecordSet, countChanges, mergeRecords };
+    // 存檔交易內決定「要寫進雲端的紀錄」(script.js 與測試共用)：
+    // 雲端版本和上次看到的一樣就直接寫快照；不一樣就三方合併 (base 為同步基準)
+    function resolveCloudWrite({ data, knownStamp, base, snapshot, sanitize }) {
+        const current = cloudStampOf(data);
+        let written = snapshot;
+        let merge = null;
+        if (!sameStamp(current, knownStamp)) {
+            const remote = sanitize(data && Array.isArray(data.records) ? data.records : []);
+            merge = mergeRecords(base, snapshot, remote);
+            written = merge.records;
+        }
+        return { written, merge, version: current.version + 1 };
+    }
+
+    // =====================================================
+    // 分頁同步狀態 (不碰 DOM；store 為 storage.js 的 createStore)
+    // 同一瀏覽器的 localStorage (擁有者 last_uid、gachaRecords、sync_base、sync_stamp、unsynced)
+    // 是這台電腦共用的一組狀態，每個分頁記憶體也有一份。
+    // 不變式：records = base + 這台電腦還沒上傳的修改；base 與 stamp 對應同一個雲端版本。
+    // 所有寫入 localStorage 都是「讀 → 三方合併 → 寫」，不直接覆蓋別的分頁的修改。
+    // =====================================================
+    function createTabState({ store, sanitize, keys }) {
+        const k = Object.assign({
+            records: 'gachaRecords', lastUid: 'last_uid', unsynced: 'unsynced',
+            syncBase: 'sync_base.', syncStamp: 'sync_stamp.'
+        }, keys);
+        const clone = (v) => JSON.parse(JSON.stringify(v));
+        const parseArray = (raw) => {
+            if (typeof raw !== 'string') return null;
+            try { const v = JSON.parse(raw); return Array.isArray(v) ? v : null; } catch (e) { return null; }
+        };
+        const parseStamp = (raw) => {
+            if (typeof raw !== 'string') return null;
+            try {
+                const v = JSON.parse(raw);
+                if (v && typeof v === 'object' && Number.isInteger(v.version)
+                    && (v.updatedAt === null || Number.isFinite(v.updatedAt))) return { version: v.version, updatedAt: v.updatedAt };
+            } catch (e) { /* 壞掉的當作沒有 */ }
+            return null;
+        };
+
+        let owner = null;          // 這個分頁認定的擁有者 uid (未登入為 null)
+        let base = null;           // 同步基準 (深拷貝)，沒有為 null
+        let stamp = null;          // 和 base 對應的雲端版本
+        let lastRaw = null;        // 上次讀到或寫入的 gachaRecords 原字串
+        let lastSyncRaw = null;    // 上次看到的 base + stamp 原字串
+        let detachedDirty = false; // 分頁和 localStorage 脫鉤期間有修改
+        let edited = false;        // 這個分頁修改過 (沒有 base 時判斷未上傳用)
+        let exportedRaw = null;
+
+        const lsOwner = () => store.get(k.lastUid) || null;
+        const syncRaw = (uid) => ({ base: store.get(k.syncBase + uid), stamp: store.get(k.syncStamp + uid) });
+        const combine = (r) => (r.base === null ? '' : r.base) + '\n' + (r.stamp === null ? '' : r.stamp);
+        const attached = () => lsOwner() === owner;
+
+        function open() {
+            owner = lsOwner();
+            const raw = store.get(k.records);
+            lastRaw = raw;
+            base = null; stamp = null; lastSyncRaw = null;
+            if (owner) {
+                const r = syncRaw(owner);
+                base = parseArray(r.base);
+                stamp = parseStamp(r.stamp);
+                lastSyncRaw = combine(r);
+            }
+            detachedDirty = false;
+            edited = false;
+            return raw;
+        }
+
+        // 別的分頁存了新的 base / stamp 就採用 (讀不到或壞掉的不採用)
+        function adoptSync() {
+            if (!owner) return;
+            const r = syncRaw(owner);
+            const c = combine(r);
+            if (c === lastSyncRaw) return;
+            lastSyncRaw = c;
+            const b = parseArray(r.base), s = parseStamp(r.stamp);
+            if (b) base = b;
+            if (s) stamp = s;
+        }
+
+        function pull(records) {
+            if (!attached()) return { records, changed: false };
+            let changed = false;
+            const raw = store.get(k.records);
+            if (raw !== null && raw !== lastRaw) {
+                const parsed = parseArray(raw);
+                if (parsed) {
+                    const merged = mergeRecords(parseArray(lastRaw) || [], records, sanitize(parsed)).records;
+                    if (!sameRecordSet(merged, records)) { records = merged; changed = true; }
+                    lastRaw = raw;
+                }
+            }
+            adoptSync();
+            return { records, changed };
+        }
+
+        // base 先、stamp 後：失敗就停，「records 新 base 舊」「base 新 stamp 舊」無害，反過來會把紀錄當成被刪
+        function persistSync() {
+            if (!owner) return;
+            let ok = true;
+            if (base !== null) {
+                const s = JSON.stringify(base);
+                if (store.get(k.syncBase + owner) !== s) ok = store.set(k.syncBase + owner, s);
+            }
+            if (ok && stamp) {
+                const s = JSON.stringify(stamp);
+                if (store.get(k.syncStamp + owner) !== s) store.set(k.syncStamp + owner, s);
+            }
+            lastSyncRaw = combine(syncRaw(owner));
+        }
+
+        const setUnsynced = (flag) => (flag ? store.set(k.unsynced, '1') : store.remove(k.unsynced));
+
+        // 寫入順序：records → base → stamp → unsynced；records 寫失敗就不寫後面的
+        function persist(records, unsynced) {
+            const str = JSON.stringify(records);
+            if (!store.set(k.records, str)) return false;
+            lastRaw = str;
+            persistSync();
+            if (unsynced !== null) setUnsynced(unsynced);   // null：不動標記
+            return true;
+        }
+
+        function write(records, options) {
+            const o = Object.assign({ unsynced: true, edited: true }, options);
+            if (o.edited) edited = true;
+            if (!attached()) { detachedDirty = true; return records; }
+            records = pull(records).records;
+            persist(records, o.unsynced);
+            return records;
+        }
+
+        // 載入雲端後整組換成這個帳號 (呼叫端已合併過，不先 pull)
+        function replaceForCloud(uid, records, newBase, newStamp, unsynced) {
+            const prevOwner = store.get(k.lastUid);
+            owner = uid;
+            base = clone(newBase);
+            stamp = newStamp ? { version: newStamp.version, updatedAt: newStamp.updatedAt } : null;
+            detachedDirty = false;
+            edited = false;
+            store.set(k.lastUid, uid);
+            const str = JSON.stringify(records);
+            if (!store.set(k.records, str)) {
+                // 寫不進去：還原擁有者，避免 localStorage 裡「別人的紀錄掛這個帳號」
+                if (prevOwner === null) store.remove(k.lastUid); else store.set(k.lastUid, prevOwner);
+                detachedDirty = !!unsynced;
+                return;
+            }
+            lastRaw = str;
+            persistSync();
+            setUnsynced(unsynced);
+        }
+
+        function commitCloudSave({ uid, snapshot, written, stamp: newStamp, records }) {
+            const p = pull(records);
+            records = p.records;
+            if (stamp && newStamp && stamp.version > newStamp.version) {
+                // 交易期間別的分頁已存更新的版本：不動 base / stamp
+            } else {
+                if (p.changed || !sameRecordSet(written, snapshot)) {
+                    const snapshotIds = new Set(snapshot.map((r) => r.id));
+                    const union = snapshot.concat((base || []).filter((r) => !snapshotIds.has(r.id)));
+                    records = mergeRecords(union, records, written).records;
+                }
+                base = clone(written);
+                stamp = { version: newStamp.version, updatedAt: newStamp.updatedAt };
+            }
+            const dirty = !sameRecordSet(records, base);
+            edited = dirty;
+            if (attached()) persist(records, dirty);
+            else detachedDirty = dirty;
+            return { records, dirty };
+        }
+
+        function isDirty(records) {
+            if (base) return !sameRecordSet(records, base);
+            return edited || detachedDirty || (attached() && store.get(k.unsynced) === '1');
+        }
+
+        // 載入雲端時，本機紀錄要不要合併：要有「未上傳」標記或這個分頁改過。
+        // 不能只看內容和 base 不同：舊版兩分頁可能留下「已同步、但紀錄比 base 舊」的狀態，拿來合併會誤刪雲端
+        function hasLocalEdits(records) {
+            if (base && sameRecordSet(records, base)) return false;
+            return edited || detachedDirty || (attached() && store.get(k.unsynced) === '1');
+        }
+
+        // 別的帳號或未登入時的本機紀錄不可拿這個帳號的基準來合併
+        const baseFor = (uid) => (owner !== null && owner === uid ? base : null);
+
+        // 登出清除：只有 localStorage 還屬於這個帳號才清；之後從 localStorage 重讀
+        function clear(uid) {
+            if (lsOwner() === uid) store.clearLocalRecords(uid);
+            const raw = open();
+            return parseArray(raw) || [];
+        }
+
+        return {
+            open, attached, pull, write, replaceForCloud, commitCloudSave, isDirty, hasLocalEdits, baseFor, clear,
+            getStamp: () => stamp,
+            getOwner: () => owner,
+            markExported: (records) => { exportedRaw = JSON.stringify(records); },
+            alreadyExported: (records) => exportedRaw !== null && exportedRaw === JSON.stringify(records),
+        };
+    }
+
+    const api = { cloudStampOf, sameStamp, stableStringify, recordKey, sameRecord, sameRecordSet, countChanges, mergeRecords, resolveCloudWrite, createTabState };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     else root.GachaSync = api;
 })(this);

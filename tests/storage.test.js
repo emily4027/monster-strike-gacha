@@ -119,6 +119,37 @@ test('登出清除新舊帳號資料，重新搬移也不會還原', () => {
     assert.equal(store.get('table_col_widths'), '[120]');
 });
 
+test('clearLocalRecords：先移除 last_uid，再清紀錄、基準、版本戳記與未上傳標記', () => {
+    const storage = fakeStorage({
+        gachaRecords: '[]',
+        'ms.gacha.last_uid': 'u',
+        'ms.gacha.unsynced': '1',
+        'ms.gacha.sync_base.u': '[]',
+        'ms.gacha.sync_stamp.u': '{"version":1,"updatedAt":1}',
+        'ms.gacha.sync_stamp.other': '{"version":1,"updatedAt":1}',
+    });
+    const removed = [];
+    const origRemove = storage.removeItem;
+    storage.removeItem = (key) => { removed.push(key); origRemove.call(storage, key); };
+    const store = createStore(() => storage);
+    store.clearLocalRecords('u');
+    assert.ok(removed.indexOf('ms.gacha.last_uid') < removed.indexOf('gachaRecords'), '先移除 last_uid');
+    assert.equal(storage.getItem('gachaRecords'), null);
+    assert.equal(storage.getItem('ms.gacha.sync_base.u'), null);
+    assert.equal(storage.getItem('ms.gacha.sync_stamp.u'), null);
+    assert.equal(storage.getItem('ms.gacha.unsynced'), null);
+    assert.equal(storage.getItem('ms.gacha.sync_stamp.other'), '{"version":1,"updatedAt":1}', '不動其他帳號');
+});
+
+test('syncStampPrefix 對應 sync_stamp. 鍵', () => {
+    const { syncStampPrefix } = require('../storage.js');
+    assert.equal(syncStampPrefix, 'sync_stamp.');
+    const storage = fakeStorage({});
+    const store = createStore(() => storage);
+    store.set(syncStampPrefix + 'u', '{}');
+    assert.equal(storage.getItem('ms.gacha.sync_stamp.u'), '{}');
+});
+
 const keepEvents = (data) => data.filter((e) => e && typeof e.event === 'string');
 
 test('活動快取：寫入後可讀回，且寫入失敗不觸發錯誤提示', () => {

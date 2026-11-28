@@ -3,6 +3,7 @@
     const prefix = 'ms.gacha.';
     const migrationKey = prefix + 'migrated';
     const syncBasePrefix = 'sync_base.';
+    const syncStampPrefix = 'sync_stamp.';
     const legacySyncBasePrefix = 'gacha_sync_base_v1_';
     const legacyKeys = new Map([
         ['last_uid', 'gacha_last_uid_v1'],
@@ -48,10 +49,12 @@
             },
             remove,
             clearLocalRecords(uid) {
+                // 先移除 last_uid：其他分頁看到擁有者消失就不再把紀錄寫回
+                remove('last_uid');
                 remove('gachaRecords');
                 remove(syncBasePrefix + uid);
+                remove(syncStampPrefix + uid);
                 remove('unsynced');
-                remove('last_uid');
             },
             migrate() {
                 try {
@@ -109,7 +112,7 @@
         }
     }
 
-    const api = { createStore, syncBasePrefix, eventsCacheKey, readEventsCache, writeEventsCache };
+    const api = { createStore, storagePrefix: prefix, syncBasePrefix, syncStampPrefix, eventsCacheKey, readEventsCache, writeEventsCache };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     else root.GachaStorage = api;
 })(this);

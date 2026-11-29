@@ -174,3 +174,20 @@ test('活動快取：沒有、壞掉、非陣列、清理後為空都回傳 null
         assert.equal(storage.getItem('ms.gacha.eventsCache'), null);
     }
 });
+
+test('clearLocalRecords 清掉刪光記號；detachOwner 解除帳號對應但不動紀錄原內容', () => {
+    const init = {
+        gachaRecords: '{bad', 'ms.gacha.last_uid': 'u', 'ms.gacha.unsynced': '1', 'ms.gacha.emptied': 'u',
+        'ms.gacha.sync_base.u': '[]', 'ms.gacha.sync_stamp.u': '{}', 'ms.gacha.sync_base.other': '[]',
+    };
+    const a = fakeStorage(init);
+    createStore(() => a).clearLocalRecords('u');
+    assert.equal(a.getItem('ms.gacha.emptied'), null);
+    const b = fakeStorage(init);
+    createStore(() => b).detachOwner('u');
+    for (const key of ['last_uid', 'unsynced', 'emptied', 'sync_base.u', 'sync_stamp.u']) {
+        assert.equal(b.getItem('ms.gacha.' + key), null, key);
+    }
+    assert.equal(b.getItem('gachaRecords'), '{bad');
+    assert.equal(b.getItem('ms.gacha.sync_base.other'), '[]');
+});

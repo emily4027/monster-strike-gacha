@@ -37,9 +37,6 @@
                 <span id="cloudStatusText">連線中...</span>
             </div>
             
-            <!-- 認證錯誤訊息顯示區 -->
-            <div id="authErrorMsg" style="display: none; color: var(--ms-danger); font-size: 12px; text-align: center; margin-bottom: 10px; padding: 5px; background: var(--ms-danger-soft); border-radius: 4px;"></div>
-
             <!-- Google 登入區塊 -->
             <div id="auth-container" class="ms-auth">
                 <button type="button" id="google-login-btn" class="auth-btn login ms-login-btn" style="display: none;">
@@ -400,14 +397,13 @@
     <script type="module">
         // Firebase 初始化改由工具箱共用檔提供（app、auth 與其他工具共用同一份設定）
         import { app, auth } from '/monster-strike-toolbox/shared/firebase.js';
-        import { GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-        import { getFirestore, doc, setDoc, getDoc, runTransaction, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, getDoc, runTransaction, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
         const db = getFirestore(app);
         
         const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
 
-        window.firebaseApp = app;
         window.firebaseAuth = auth;
         window.db = db;
         window.envAppId = appId;
@@ -416,31 +412,10 @@
         window.signInWithPopup = signInWithPopup;
         window.signOut = signOut;
         window.onAuthStateChanged = onAuthStateChanged;
-        window.signInWithCustomToken = signInWithCustomToken;
         window.doc = doc;
-        window.setDoc = setDoc;
         window.getDoc = getDoc;
         window.runTransaction = runTransaction;
         window.serverTimestamp = serverTimestamp;
-
-        const initAuth = async () => {
-          const errorDiv = document.getElementById('authErrorMsg');
-          if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-            try {
-              await signInWithCustomToken(auth, __initial_auth_token);
-            } catch (e) {
-              console.error("Custom token login failed:", e);
-              if (errorDiv) {
-                  const errorCode = e.code || "unknown error";
-                  errorDiv.style.display = 'block';
-                  errorDiv.innerHTML = `<strong>❌ 登入失敗：</strong> 雲端連線被拒絕 (${errorCode})<br>請重新登入工具箱主站，或檢查 Firebase 專案設定。`;
-              }
-            }
-          } else {
-             console.log("No auth token provided, remaining offline.");
-          }
-        };
-        initAuth();
     </script>
 
     <!-- 引入 JavaScript 檔案 -->

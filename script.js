@@ -22,7 +22,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
 
     // 純函式放在 sync.js、notes.js (有自動化測試，見 tests/)
-    const { cloudStampOf, sameRecordSet, countChanges, mergeRecords, resolveCloudWrite, createTabState } = window.GachaSync;
+    const { cloudStampOf, sameRecordSet, resolveCloudLoad, newDuplicateSlots, duplicateSlotsText, resolveCloudWrite, createTabState } = window.GachaSync;
     const { getCleanNotes, parseCharacterList, formatCharacterString, countCharacters, rankCharacters, renameCharacters } = window.GachaNotes;
     const { createStore, storagePrefix, syncStampPrefix } = window.GachaStorage;
     const { createNameDisplay } = window.GachaDisplay || {};   // display.js 沒載入時 (舊快取) 不換名
@@ -52,6 +52,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const CLOUD_SAVE_DELAY_MS = 1500;
     const CLOUD_LOCK_WAIT_MS = 15000;
     const TOAST_DURATION_MS = 3000;
+    const TOAST_LONG_MS = 8000;                          // 需要使用者處理的長訊息
     const FIREBASE_WAIT_RETRIES = 50;                    // 每次間隔 100ms
 
     // 帳號在下拉選單與統計中的優先順序
@@ -166,12 +167,12 @@ document.addEventListener('DOMContentLoaded', () => {
     const notesHtml = (notes, tag) => (nameDisplay ? nameDisplay.notesHtml(notes, tag) : escapeHtml(notes));
     let lastView = null;             // 上次畫的篩選結果 (換名稱顯示時只重畫名稱)
 
-    function showToast(message, type = 'success') {
+    function showToast(message, type = 'success', duration = TOAST_DURATION_MS) {
         toastMessage.textContent = message;
         toastMessage.style.backgroundColor = TOAST_COLORS[type] || TOAST_COLORS.success;
         toastMessage.classList.add('show');
         clearTimeout(toastTimer);
-        toastTimer = setTimeout(() => toastMessage.classList.remove('show'), TOAST_DURATION_MS);
+        toastTimer = setTimeout(() => toastMessage.classList.remove('show'), duration);
     }
 
     // 本機儲存包裝：隱私模式或容量滿時 localStorage 會丟例外，
@@ -525,9 +526,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 renderAll();
             }
             if (result.merge) {
+                const duplicates = duplicateSlotsText(newDuplicateSlots(localSnapshot, records));
                 showToast('雲端資料已被其他裝置更新，已自動合併兩邊的修改。' + (result.merge.conflicts > 0
                     ? `（${result.merge.conflicts} 筆兩邊都改過，採用這台的版本）`
-                    : ''), 'info');
+                    : '') + duplicates, 'info', duplicates ? TOAST_LONG_MS : undefined);
             }
             if (commit.dirty) {
                 const sig = JSON.stringify(records);
@@ -559,6 +561,10 @@ document.addEventListener('DOMContentLoaded', () => {
         );
     }
 
+    // 有沒上傳的修改、清掉後會不見：包含「把紀錄刪光還沒上傳」(備份是空清單，重新登入後載入等於再刪一次)
+    const needsBackup = () => tabState.isDirty(records) && (records.length > 0 || tabState.isPendingEmpty(records));
+    const EMPTY_BACKUP_NOTE = '「刪除全部紀錄」還沒上傳，重新登入後雲端的紀錄會再出現；已下載空的備份檔，登入後載入它就會再刪一次。';
+
     // 登出後不把雲端紀錄留在畫面與 LocalStorage 上。
     // 這個分頁有還沒上傳的修改、而且清除後就再也找不到時，先自動下載備份。回傳是否已自動備份
     function clearLocalCopyOfCloudRecords(uid) {
@@ -569,9 +575,10 @@ document.addEventListener('DOMContentLoaded', () => {
         // 會真的丟掉：localStorage 還屬於這個帳號 (即將清除)，或 localStorage 已不屬於這個分頁 / 已被清空 / 無法使用 (記憶體是唯一副本)
         const willLose = store.get(LAST_UID_KEY) === uid || !tabState.attached() || store.get(LOCAL_RECORDS_KEY) === null;
         let backedUp = false;
-        if (willLose && records.length > 0 && tabState.isDirty(records) && !tabState.alreadyExported(records)) {
+        if (willLose && needsBackup() && !tabState.alreadyExported(records)) {
             downloadJson(records, `gacha_local_backup_${todayStamp()}.json`);
-            showToast('登出時還有修改沒上傳到雲端，已自動下載備份。', 'info');
+            if (records.length > 0) showToast('登出時還有修改沒上傳到雲端，已自動下載備份。', 'info');
+            else showToast(EMPTY_BACKUP_NOTE, 'info', TOAST_LONG_MS);
             backedUp = true;
         }
         records = sanitizeRecords(tabState.clear(uid)).records;
@@ -600,7 +607,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // localStorage 已不屬於這個分頁 (別的分頁已登入、登出或換帳號)：
     // 這個分頁還有沒上傳的修改就先備份，再改用 localStorage 現有的紀錄。回傳是否已備份
     function reattachLocalRecords() {
-        const backup = records.length > 0 && tabState.isDirty(records) && !tabState.alreadyExported(records);
+        const backup = needsBackup() && !tabState.alreadyExported(records);
         if (backup) downloadJson(records, `gacha_local_backup_${todayStamp()}.json`);
         records = recordsFromRaw(tabState.open());
         dateFilterDirty = true;
@@ -624,6 +631,8 @@ document.addEventListener('DOMContentLoaded', () => {
             isCloudLoading = false;
 
             let detachedBackup = false;
+            let duplicates = '';
+            let dropNote = '';
             if (!tabState.attached()) detachedBackup = reattachLocalRecords();
             else records = tabState.pull(records).records;
 
@@ -633,28 +642,34 @@ document.addEventListener('DOMContentLoaded', () => {
             const oldBase = tabState.baseFor(uid);
 
             if (cloudRecords.length > 0 || (oldBase && data)) {
-                // 本機有還沒存到雲端的修改時：有同步基準就合併，沒有就以雲端為準並先備份
-                const unsyncedLocal = tabState.hasLocalEdits(records) && records.length > 0 ? cloneRecords(records) : null;
+                // 本機有還沒存到雲端的修改時 (含刪光)：有同步基準就合併，沒有就以雲端為準並先備份
+                const local = cloneRecords(records);
+                const hasEdits = tabState.hasLocalEdits(records);
+                const pendingEmpty = tabState.isPendingEmpty(records);
                 const dropped = setRecords(cloudRecords);
                 const cloudClean = cloneRecords(records);
-
-                let offlineChanges = 0;
-                if (unsyncedLocal && oldBase) {
-                    offlineChanges = countChanges(oldBase, unsyncedLocal);
-                    records = mergeRecords(oldBase, unsyncedLocal, cloudClean).records;
-                }
+                const loaded = resolveCloudLoad({ local, base: oldBase, cloud: cloudClean, hasEdits, pendingEmpty });
+                const { changes: offlineChanges, unsyncedLocal } = loaded;
+                records = cloneRecords(loaded.records);
+                // 刪光會清掉雲端的紀錄：先留一份雲端備份
+                if (loaded.emptied && cloudClean.length > 0) downloadJson(cloudClean, `gacha_cloud_backup_${todayStamp()}.json`);
                 tabState.replaceForCloud(uid, records, cloudClean, cloudStamp, !sameRecordSet(records, cloudClean));
                 normalizeAllRecords();
+                // 這台以前同步過才比對；重新登入的裝置不必每次登入都提示
+                if (oldBase) duplicates = duplicateSlotsText(newDuplicateSlots(local, records));
                 renderAll();
                 resetFormState();
                 if (!sameRecordSet(records, cloudClean)) saveData();
 
                 if (dropped > 0) {
                     downloadJson(cloudRecords, `gacha_cloud_raw_${todayStamp()}.json`);
-                    showToast(`雲端有 ${dropped} 筆紀錄格式不正確已略過，原始資料已下載備份`, 'error');
+                    dropNote = `雲端有 ${dropped} 筆紀錄格式不正確已略過，原始資料已下載備份`;
+                    showToast(dropNote, 'error');
+                } else if (loaded.emptied && cloudClean.length > 0) {
+                    showToast('已套用離線時刪除全部紀錄的修改，刪除前的雲端紀錄已下載備份', 'info', TOAST_LONG_MS);
                 } else if (offlineChanges > 0) {
                     showToast(`已載入雲端紀錄，並合併 ${offlineChanges} 筆離線時的修改`, 'success');
-                } else if (unsyncedLocal && !oldBase && !sameRecordSet(unsyncedLocal, cloudClean)) {
+                } else if (unsyncedLocal && !sameRecordSet(unsyncedLocal, cloudClean)) {
                     downloadJson(unsyncedLocal, `gacha_local_backup_${todayStamp()}.json`);
                     showToast('本機有還沒上傳的紀錄，已下載備份，並改用雲端紀錄。', 'info');
                 } else {
@@ -686,7 +701,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 tabState.replaceForCloud(uid, records, [], cloudStamp, false);
                 updateCloudStatus('online', '雲端就緒 (尚無資料)');
             }
-            if (detachedBackup) showToast('這個分頁有還沒上傳的紀錄，已下載備份。', 'info');
+            const notices = (dropNote && duplicates ? dropNote + '。' : '') + (detachedBackup ? '這個分頁有還沒上傳的修改，已下載備份。' : '') + duplicates;
+            if (notices) showToast(notices, 'info', duplicates ? TOAST_LONG_MS : undefined);
         } catch (error) {
             // 讀不到雲端時改回離線模式，避免之後的編輯以本機紀錄覆蓋雲端；
             // 這段期間的修改會在下次成功連上雲端時合併
@@ -697,7 +713,7 @@ document.addEventListener('DOMContentLoaded', () => {
             showToast('無法載入雲端資料，修改會先存在本機，下次連上時合併。', 'error');
             // 脫鉤的分頁要先接回 localStorage，之後的修改才真的會存在本機
             if (currentUser && currentUser.uid === uid && !tabState.attached()) {
-                if (reattachLocalRecords()) showToast('無法載入雲端資料；這個分頁有還沒上傳的紀錄，已下載備份。', 'info');
+                if (reattachLocalRecords()) showToast('無法載入雲端資料；這個分頁有還沒上傳的修改，已下載備份。', 'info');
                 renderAll();
                 resetFormState();
             }
@@ -777,9 +793,11 @@ document.addEventListener('DOMContentLoaded', () => {
                         await saveToCloud();
                     }
                     // 仍有修改沒存到雲端 (例如雲端連線失敗)：登出會清除本機紀錄，先讓使用者備份
-                    if (records.length > 0 && tabState.isDirty(records)) {
+                    if (needsBackup()) {
                         if (!confirm(
-                            '有修改還沒存到雲端，登出後會從這台電腦清除。\n\n' +
+                            (records.length > 0
+                                ? '有修改還沒存到雲端，登出後會從這台電腦清除。\n\n'
+                                : '「刪除全部紀錄」還沒存到雲端，登出後再登入，雲端的紀錄會再出現（登入後載入這份空的備份會再刪一次）。\n\n') +
                             '按「確定」：先下載備份再登出。\n按「取消」：不登出。'
                         )) return;
                         downloadJson(records, `gacha_records_${todayStamp()}.json`);
@@ -817,13 +835,14 @@ document.addEventListener('DOMContentLoaded', () => {
     // 5. 存檔 / 讀取
     // =====================================================
     // 統一儲存：一律存 LocalStorage；雲端模式再以 Debounce 寫入 Firestore
-    function saveData() {
+    // deleteAll：紀錄變成空的時候，是否就是使用者要刪光 (見 sync.js 的 emptied 記號)
+    function saveData({ deleteAll = true } = {}) {
         dateFilterDirty = true;
         // 先併入其他分頁寫在 localStorage 的修改再寫入；雲端存檔成功後才清除「未上傳」標記。
         // 呼叫端之後都要 renderAll，併入的紀錄才會顯示
-        records = tabState.write(records, { unsynced: true });
+        records = tabState.write(records, { unsynced: true, deleteAll });
 
-        // 雲端載入中：只存本機，載入完成後以雲端資料為準
+        // 雲端載入中：只存本機，載入完成後再和雲端合併
         if (isCloudMode && currentUser && !isCloudLoading) {
             updateCloudStatus('saving', '儲存中...');
             hasPendingCloudSave = true;
@@ -842,16 +861,16 @@ document.addEventListener('DOMContentLoaded', () => {
                 stored = JSON.parse(raw);
             } catch (e) {
                 console.warn('本機紀錄格式損毀，已另存備份', e);
-                store.set(LOCAL_RECORDS_KEY + '_corrupt_backup', raw);
             }
+            if (!Array.isArray(stored)) store.set(LOCAL_RECORDS_KEY + '_corrupt_backup', raw);
         }
 
         if (Array.isArray(stored) && stored.length > 0) {
             setRecords(stored);
             normalizeAllRecords();
         } else {
+            // 不把空清單寫回 localStorage：別的分頁會以為紀錄被刪光
             records = [];
-            tabState.write(records, { unsynced: null, edited: false });
         }
     }
 
@@ -2087,10 +2106,18 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function bindDataEvents() {
         clearButton.addEventListener('click', () => {
-            const cloudNote = (isCloudMode && currentUser) ? '\n登入狀態下，雲端的紀錄也會一併清除。' : '';
+            // 沒登入、但本機留著某個帳號的紀錄 (例如登入失效)：只清這台電腦，不當成要刪雲端
+            const localOwner = currentUser ? null : tabState.getOwner();
+            const cloudNote = currentUser ? '\n登入狀態下，雲端的紀錄也會一併清除。'
+                : localOwner ? '\n目前沒有登入，只會清除這台電腦上的紀錄；登入後會再載入雲端的紀錄。' : '';
             if (confirm(`警告：這將刪除所有儲存的抽卡紀錄！確定嗎？${cloudNote}`)) {
-                records = [];
-                saveData();
+                if (localOwner) {
+                    records = sanitizeRecords(tabState.clear(localOwner)).records;
+                    dateFilterDirty = true;
+                } else {
+                    records = [];
+                    saveData();
+                }
                 renderAll();
                 resetFormState();
                 showToast('所有資料已清除', 'error');
@@ -2118,9 +2145,14 @@ document.addEventListener('DOMContentLoaded', () => {
                         `載入「${file.name}」（${jsonData.length} 筆）會取代目前的 ${records.length} 筆紀錄，確定嗎？${cloudNote}`
                     )) return;
 
+                    if (jsonData.length > 0 && sanitizeRecords(jsonData).records.length === 0) {
+                        showToast('載入失敗！檔案裡沒有格式正確的紀錄，目前的紀錄沒有更動。', 'error');
+                        return;
+                    }
                     const dropped = setRecords(jsonData);
                     normalizeAllRecords();
-                    saveData();
+                    // 登入時載入空的備份檔才算刪光 (未登入時不算，登入後以雲端為準)
+                    saveData({ deleteAll: !!currentUser && jsonData.length === 0 });
                     renderAll();
                     showToast(
                         dropped > 0 ? `備份已載入，已略過 ${dropped} 筆格式不正確的紀錄` : '備份已成功載入！',

@@ -55,6 +55,16 @@
                 remove(syncBasePrefix + uid);
                 remove(syncStampPrefix + uid);
                 remove('unsynced');
+                remove('emptied');
+            },
+            // 本機紀錄讀不到或壞掉：解除和帳號的對應 (不動 gachaRecords 原內容)，
+            // 之後的內容不會被拿來和同步基準比較，不會把「讀不到」當成「全部刪光」
+            detachOwner(uid) {
+                remove('last_uid');
+                remove(syncBasePrefix + uid);
+                remove(syncStampPrefix + uid);
+                remove('unsynced');
+                remove('emptied');
             },
             migrate() {
                 try {

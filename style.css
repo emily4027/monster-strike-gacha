@@ -185,6 +185,32 @@ body.is-admin .admin-only {
     text-overflow: ellipsis;
 }
 
+/* 角色名稱顯示：選單與「譯」標記 */
+.name-mode-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.85rem;
+    white-space: nowrap;
+    margin: -10px 0;   /* 不撐高標題列 */
+}
+.name-mode-group[hidden] { display: none; }
+.name-mode-group select { width: auto; }
+/* 排行的名稱欄會截斷，形態名稱的本名多半在後面：換名時改成折行 */
+.char-rank-name:has(.shown-name) { white-space: normal; overflow-wrap: anywhere; line-height: 1.3; }
+.name-tr-badge { flex: none; }
+.name-tr-badge {
+    display: inline-block;
+    margin-left: 4px;
+    padding: 1px 4px;
+    border: 1px solid currentColor;
+    border-radius: 4px;
+    font-size: 0.7rem;
+    line-height: 1.2;
+    font-weight: 400;
+    opacity: 0.75;
+}
+
 /* 活動類型比例 */
 .share-bar {
     display: flex;

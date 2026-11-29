@@ -25,6 +25,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const { cloudStampOf, sameRecordSet, countChanges, mergeRecords, resolveCloudWrite, createTabState } = window.GachaSync;
     const { getCleanNotes, parseCharacterList, formatCharacterString, countCharacters, rankCharacters, renameCharacters } = window.GachaNotes;
     const { createStore, storagePrefix, syncStampPrefix } = window.GachaStorage;
+    const { createNameDisplay } = window.GachaDisplay || {};   // display.js 沒載入時 (舊快取) 不換名
 
     // =====================================================
     // 1. 設定與常數
@@ -46,6 +47,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // 角色圖鑑的卡池 (活動 → 可以抽到的角色)，同網域；index.html 也從這裡載入 pools.js
     const CHARACTER_POOLS_URL = '/monster-strike-gacha-data/pools.json';
+    const CHARACTER_ROSTER_URL = '/monster-strike-gacha-data/characters.json';   // 角色名冊 (名稱顯示用)
 
     const CLOUD_SAVE_DELAY_MS = 1500;
     const CLOUD_LOCK_WAIT_MS = 15000;
@@ -157,6 +159,12 @@ document.addEventListener('DOMContentLoaded', () => {
             '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
         }[c]));
     }
+
+    // 角色名稱顯示 (display.js)：只換畫面文字，紀錄、輸入框、匯出、統計都用原名
+    const nameDisplay = createNameDisplay ? createNameDisplay(window.CharacterPools, escapeHtml) : null;
+    const nameHtml = (name, withTitle) => (nameDisplay ? nameDisplay.nameHtml(name, withTitle) : escapeHtml(name));
+    const notesHtml = (notes, tag) => (nameDisplay ? nameDisplay.notesHtml(notes, tag) : escapeHtml(notes));
+    let lastView = null;             // 上次畫的篩選結果 (換名稱顯示時只重畫名稱)
 
     function showToast(message, type = 'success') {
         toastMessage.textContent = message;
@@ -1040,6 +1048,7 @@ document.addEventListener('DOMContentLoaded', () => {
             filteredRecords = filteredRecords.filter((r) => selectedTags.includes(r.tag));
         }
 
+        lastView = [filteredRecords, selectedAccount, selectedDate];
         renderTable(filteredRecords, selectedAccount, selectedDate);
         calculateStats(filteredRecords);
         const sortedAccounts = getSortedAccountNames();
@@ -1067,7 +1076,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const cleanEventName = getCleanEventName(record.event, record.date);
             const cleanNotes = getCleanNotes(record.notes);
             row.innerHTML = `
-                <td>${escapeHtml(record.date)}</td><td>${escapeHtml(cleanEventName)}</td><td>${escapeHtml(record.account)}</td><td>${record.pulls}</td><td>${escapeHtml(cleanNotes)}</td> 
+                <td>${escapeHtml(record.date)}</td><td>${escapeHtml(cleanEventName)}</td><td>${escapeHtml(record.account)}</td><td>${record.pulls}</td><td>${notesHtml(cleanNotes, record.tag)}</td> 
                 <td class="text-nowrap">
                     <button class="btn btn-warning btn-sm me-2" data-id="${record.id}" title="編輯"><i class="bi bi-pencil"></i></button>
                     <button class="btn btn-danger btn-sm" data-id="${record.id}" title="刪除"><i class="bi bi-trash"></i></button>
@@ -1257,10 +1266,13 @@ document.addEventListener('DOMContentLoaded', () => {
         if (ranked.length === 0) {
             html += '<p><i>尚無資料</i></p>';
         } else {
-            html += '<div class="trend-list">' + ranked.map(({ name, count }) =>
-                `<div class="trend-row"><span class="trend-label char-rank-name" title="${escapeHtml(name)}">${escapeHtml(name)}</span>`
+            html += '<div class="trend-list">' + ranked.map(({ name, count }) => {
+                const shown = nameDisplay && nameDisplay.shownName(name);
+                const title = shown ? `${shown.name}（原名：${name}）` : name;   // 名稱欄會截斷，title 要看得到全名
+                return `<div class="trend-row"><span class="trend-label char-rank-name" title="${escapeHtml(title)}">${nameHtml(name, false)}</span>`
                 + `<span class="trend-track"><span class="trend-bar" style="width: ${Math.max(2, Math.round(count / max * 100))}%"></span></span>`
-                + `<span class="trend-value">${count.toLocaleString()} 隻</span></div>`).join('') + '</div>';
+                + `<span class="trend-value">${count.toLocaleString()} 隻</span></div>`;
+            }).join('') + '</div>';
         }
         $('char-rank-stats').innerHTML = html;
     }
@@ -1856,14 +1868,62 @@ document.addEventListener('DOMContentLoaded', () => {
             if (!lib.readNameFixes || !(await waitForFirebaseServices())) return;
             const snap = await window.getDoc(window.doc(window.db, ...sharedCharactersPath()));
             characterNameFixes = lib.readNameFixes(snap.exists() ? snap.data() : null);
+            if (nameDisplay) nameDisplay.setFixes(characterNameFixes);
             if (characterNameFixes.renames.size > 0) {
                 normalizeAllRecords();
                 renderAll();
             }
-            renderCharPicker();
+            renderCharPicker();   // 有名稱修正時上面的 renderAll 已經重畫
         } catch (e) {
             console.warn('[POOLS] 讀不到角色名稱修正，照紀錄原樣顯示', e);
         }
+    }
+
+    // ---- 角色名稱顯示 (進化前／各階段／最終形態)：設定各工具共用，選單要名冊讀到才出現 ----
+    const nameModeSelect = $('name-mode-select');
+    const readRawSetting = (key) => window.localStorage.getItem(key);
+
+    async function loadNameDisplay() {
+        // pools.js / display.js 沒載入、是舊版，或 index.html 是舊版：不出現選單
+        if (!nameDisplay || !nameModeSelect || nameDisplay.modes.length === 0) return;
+        try {
+            const res = await fetch(CHARACTER_ROSTER_URL, { cache: 'no-cache' });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            nameDisplay.setRoster(await res.json());
+        } catch (e) {
+            console.warn('[NAMES] 讀不到角色名冊，照紀錄原樣顯示名稱', e);
+            return;
+        }
+        nameDisplay.readMode(readRawSetting);
+        nameModeSelect.replaceChildren(...nameDisplay.modes.map((m) => new Option(m.label, m.value)));
+        nameModeSelect.value = nameDisplay.getMode();
+        $('name-mode-group').hidden = false;
+        renderNames();
+    }
+
+    // 只重畫有角色名稱的地方 (不碰表單與其他統計)
+    function renderNames() {
+        if (!lastView) return;
+        renderTable(...lastView);
+        renderCharRankStats(lastView[0]);
+        renderCharPicker();
+    }
+
+    function bindNameDisplay() {
+        if (!nameDisplay || !nameModeSelect) return;
+        nameModeSelect.addEventListener('change', () => {
+            nameDisplay.setMode(nameModeSelect.value);
+            // 選 base 也要寫入；存不了就只在這次開啟期間有效
+            try { window.localStorage.setItem(nameDisplay.modeKey, nameDisplay.getMode()); } catch (e) { /* 無法使用儲存空間 */ }
+            renderNames();
+        });
+        // 別的分頁 (含其他工具) 改了設定
+        window.addEventListener('storage', (e) => {
+            if (!nameDisplay.hasRoster() || (e.key !== null && e.key !== nameDisplay.modeKey)) return;
+            if (!nameDisplay.readMode(readRawSetting)) return;
+            nameModeSelect.value = nameDisplay.getMode();
+            renderNames();
+        });
     }
 
     function currentFormEventName() {
@@ -1926,7 +1986,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 btn.dataset.name = name;
                 btn.dataset.step = '1';
                 btn.title = `加 1 隻「${name}」`;
-                btn.textContent = name;
+                btn.innerHTML = nameHtml(name, false);   // data-name 一定是原名：點了填進輸入框的是原名
                 wrap.appendChild(btn);
                 const count = counts.get(name);
                 if (count) {
@@ -2235,6 +2295,7 @@ document.addEventListener('DOMContentLoaded', () => {
     function bindEvents() {
         bindStorageSync();
         bindFormEvents();
+        bindNameDisplay();
         bindCharPicker();   // 要在 bindFormEvents 之後：選活動時先帶入標籤，再更新按鈕
         setupTableColumnResize();
         bindFilterEvents();
@@ -2274,6 +2335,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // 雲端活動清單 (有資料時取代 events.json)，不阻塞畫面
         refreshMasterEventsFromCloud();
         loadCharacterPools();
+        loadNameDisplay();
         if (!cachedEvents) loadStaticEvents();
     }
 

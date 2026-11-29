@@ -154,6 +154,10 @@
         <div class="section-card ms-card mt-4">
             <div class="card-header ms-card-head">
                 <h2 class="ms-card-title"><i class="bi bi-bar-chart-line-fill"></i> 統計儀表板</h2>
+                <!-- 角色名稱顯示 (各工具共用的設定)；讀到角色名冊才出現 -->
+                <label id="name-mode-group" class="name-mode-group" hidden>名稱顯示
+                    <select id="name-mode-select" class="form-select form-select-sm"></select>
+                </label>
             </div>
             <div id="stats-dashboard" class="p-2">
                 <!-- 卡片1: 篩選器 & 總抽數 -->
@@ -447,6 +451,8 @@
     <script src="notes.js" defer></script>
     <!-- 轉蛋資料庫的卡池 (同網域)；讀不到時只是不顯示角色按鈕 -->
     <script src="/monster-strike-gacha-data/pools.js" defer></script>
+    <!-- 角色名稱顯示 -->
+    <script src="display.js" defer></script>
     <script src="script.js" defer></script>
     <!-- 引入 Bootstrap JS (for Modal) -->
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" defer></script>

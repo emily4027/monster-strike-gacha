@@ -1,65 +1,71 @@
-// 抽卡紀錄以 rid＋原名＋同名序號對應持有角色。瀏覽器：GachaOwnedSync。
+// 抽卡紀錄以 rid 與修正後的角色名稱比對持有數量，序號保留在原始來源。瀏覽器：GachaOwnedSync。
 (function (root) {
     'use strict';
 
     const { getCleanNotes, parseCharacterList } = typeof module !== 'undefined' && module.exports
         ? require('./notes.js') : root.GachaNotes;
-    const NOT_CHARACTER = /^(?:\d+\s*[抽顆]?|[?？]+\s*抽|無|沒有|没有|-|－)$/;
+    const NOT_CHARACTER = /^(?:\d+\s*[抽顆連石]?|[NnＮｎ]連|[?？]+(?:\s*抽|[.…‥。]*)|保底|石|無|沒有|没有|-|－)$/;
+    const identity = (name) => name;
 
-    function counts(record) {
-        if (!record || record.tag === 'orb') return new Map();
-        return new Map(parseCharacterList(getCleanNotes(record.notes), '')
-            .filter(({ name }) => !NOT_CHARACTER.test(name))
-            .map(({ name, count }) => [name, count]));
+    function counts(record, renameName) {
+        const result = new Map();
+        if (record.tag === 'orb') return result;
+        for (const { name, count } of parseCharacterList(getCleanNotes(record.notes), '')) {
+            if (NOT_CHARACTER.test(name)) continue;
+            const canonical = renameName(name);
+            result.set(canonical, (result.get(canonical) || 0) + count);
+        }
+        return result;
     }
 
-    function sourceIndex(data) {
+    function sourceIndex(data, renameName) {
         const index = new Map();
-        for (const list of Object.values(data.units)) {
-            for (const { from } of list) {
+        for (const [accountId, units] of Object.entries(data.units)) {
+            for (const unit of units) {
+                const { from } = unit;
                 if (!from || from.k < 1) continue;
                 if (!index.has(from.rid)) index.set(from.rid, new Map());
                 const names = index.get(from.rid);
-                if (!names.has(from.name)) names.set(from.name, new Set());
-                names.get(from.name).add(from.k);
+                const name = renameName(from.name);
+                if (!names.has(name)) names.set(name, []);
+                names.get(name).push({ accountId, unit });
             }
         }
         return index;
     }
 
-    function missingGroups(records, previous, index) {
+    function missingGroups(records, previous, index, renameName) {
         const groups = [];
         for (const record of records) {
             const rid = String(record.id);
-            const existing = index.get(rid);
-            for (const [name, count] of counts(record)) {
-                const lower = previous.get(rid)?.get(name) || 0;
-                if (count <= lower) continue;
-                const seen = existing?.get(name) || new Set();
-                const covered = [...seen].filter((k) => k > lower && k <= count).length;
-                if (covered < count - lower) groups.push({ rid, name, lower, count, seen });
+            for (const [name, count] of counts(record, renameName)) {
+                const seen = index.get(rid)?.get(name) || [];
+                const missing = count - Math.max(previous.get(rid)?.get(name) || 0, seen.length);
+                if (missing > 0) groups.push({ rid, name, count, missing, seen });
             }
         }
         return groups;
     }
 
-    function pendingRecords(records, data) {
-        const index = sourceIndex(data);
+    function pendingRecords(records, data, renameName = identity) {
+        const index = sourceIndex(data, renameName);
         const previous = new Map();
-        return records.filter((record) => missingGroups([record], previous, index).length > 0);
+        return records.filter((record) => missingGroups([record], previous, index, renameName).length > 0);
     }
 
-    const byRecord = (records) => new Map(records.map((record) => [String(record.id), counts(record)]));
-    const mappedAccount = (data, name) => data.accounts.find((account) =>
-        account.state === 'owned' && account.gachaNames.includes(name));
+    function mappedAccount(data, name) {
+        return data.accounts.filter((account) => account.state === 'owned' && account.gachaNames.includes(name))
+            .map((account) => ({ account, count: (data.units[account.id] || []).filter(({ state }) => state === 'owned').length }))
+            .sort((a, b) => b.count - a.count || a.account.order - b.account.order
+                || a.account.id.localeCompare(b.account.id))[0]?.account;
+    }
 
-    function renameMapping(data, { oldName, newName, keepOld }, now) {
+    function renameMapping(data, { oldName, newName }, now) {
         const source = mappedAccount(data, oldName)
             || data.accounts.find((account) => account.gachaNames.includes(oldName));
-        if (!source || newName === oldName) return data;
         const target = mappedAccount(data, newName);
-        const aliases = keepOld ? source.gachaNames : source.gachaNames.filter((name) => name !== oldName);
-        const gachaNames = !target || target.id === source.id ? [...new Set([...aliases, newName])] : aliases;
+        if (!source || (target && target.id !== source.id)) return data;
+        const gachaNames = [...new Set([...source.gachaNames.filter((name) => name !== oldName), newName])];
         return { ...data, accounts: data.accounts.map((account) =>
             account.id === source.id ? { ...account, gachaNames, updatedAt: now } : account) };
     }
@@ -69,37 +75,93 @@
         return true;
     }
 
-    function removedUnits(data, previous, current) {
-        return Object.values(data.units).flat().filter((unit) => {
-            if (!unit.from || unit.from.k < 1 || unit.state !== 'owned') return false;
-            const { rid, name, k } = unit.from;
-            return k <= (previous.get(rid)?.get(name) || 0) && k > (current.get(rid)?.get(name) || 0) && canTrashUnit(unit);
-        });
+    function stateChanges(index, previous, current) {
+        const trash = [];
+        const restore = [];
+        for (const [rid, names] of index) {
+            const previousNames = previous.get(rid);
+            if (!previousNames) continue;
+            for (const [name, seen] of names) {
+                const before = previousNames.get(name) || 0;
+                const after = current.get(rid)?.get(name) || 0;
+                if (before === after) continue;
+                // 優先保留仍持有的角色，再按來源序號排列，避免改名後序號碰撞。
+                const ordered = [...seen].sort((a, b) => a.unit.state.localeCompare(b.unit.state)
+                    || a.unit.from.k - b.unit.from.k || a.unit.id.localeCompare(b.unit.id));
+                if (after < before) {
+                    trash.push(...ordered.slice(after, before).filter(({ unit }) => unit.state === 'owned' && canTrashUnit(unit)));
+                } else {
+                    restore.push(...ordered.slice(before, after).filter(({ unit }) => unit.state === 'trashed'));
+                }
+            }
+        }
+        return { trash, restore };
     }
 
-    function createOwnedSync({ owned, chooseAccount, confirmTrash, lookupCid, newId, now = Date.now }) {
+    function trashMessage(data, removed) {
+        const accountIds = new Set(removed.map(({ accountId }) => accountId));
+        const accounts = data.accounts.filter(({ id }) => accountIds.has(id)).map(({ name }) => '「' + name + '」');
+        const names = removed.slice(0, 5).map(({ unit }) => unit.name).join('、');
+        const count = removed.length;
+        const summary = count > 5 ? names + '等 ' + count + ' 隻' : names;
+        return '要不要把對應的 ' + count + ' 隻持有角色一併丟垃圾桶？\n' + summary
+            + '\n持有帳號 ' + accounts.join('、');
+    }
+
+    function createOwnedSync({ owned, chooseAccount, confirmTrash, lookupCid, newId, now = Date.now, renameName = identity }) {
+        const skipped = new Set();
+        const byRecord = (records) => new Map(records.map((record) => [String(record.id), counts(record, renameName)]));
+
         async function apply(store, {
-            before = [], after = [], rename, add = true, checkActive = () => {}, onSaved = () => {}, prepareLookup = () => {}
+            before = [], after = [], accountChange, add = true, manual = false,
+            checkActive = () => {}, onSaved = () => {}, prepareLookup = () => {}, onAccountMove = () => {}
         }) {
-            const previous = byRecord(before);
+            await prepareLookup();
+            checkActive();
             let data = await store.read();
             checkActive();
             onSaved(data);
 
+            const previous = byRecord(before);
             const current = byRecord(after);
-            const removed = removedUnits(data, previous, current);
-            const approved = removed.length && await confirmTrash(removed.length);
+            const index = sourceIndex(data, renameName);
+            const { trash, restore } = stateChanges(index, previous, current);
+            let rename;
+            let mapNewAccount = false;
+            if (accountChange) {
+                const { id, oldName, newName, oldNameStillUsed, targetExists } = accountChange;
+                const source = mappedAccount(data, oldName);
+                const target = mappedAccount(data, newName);
+                const otherTarget = target && target.id !== source?.id;
+                if (!oldNameStillUsed && !targetExists && !otherTarget) rename = accountChange;
+                else if ((targetExists || otherTarget) && [...(index.get(String(id))?.values() || [])]
+                    .some((list) => list.some(({ accountId }) => accountId !== target?.id))) onAccountMove();
+                mapNewAccount = oldNameStillUsed && !targetExists && !target && current.get(String(id))?.size > 0;
+            }
+
+            const approved = trash.length && await confirmTrash(trashMessage(data, trash));
             checkActive();
-            if (rename || approved) {
-                const approvedIds = new Set(approved ? removed.map(({ id }) => id) : []);
+            if (rename || approved || (add && restore.length)) {
+                const unitKey = ({ accountId, unit }) => JSON.stringify([accountId, unit.id]);
+                const approvedIds = new Set(approved ? trash.map(unitKey) : []);
                 data = await store.update((latest) => {
                     checkActive();
                     const stamp = now();
-                    const trashIds = new Set(removedUnits(latest, previous, current)
-                        .filter(({ id }) => approvedIds.has(id)).map(({ id }) => id));
-                    if (trashIds.size) {
-                        const units = Object.fromEntries(Object.entries(latest.units).map(([id, list]) => [
-                            id, list.map((unit) => trashIds.has(unit.id) ? { ...unit, state: 'trashed', updatedAt: stamp } : unit)
+                    const changes = stateChanges(sourceIndex(latest, renameName), previous, current);
+                    const updates = new Map();
+                    for (const row of changes.trash) {
+                        const key = unitKey(row);
+                        if (approvedIds.has(key)) updates.set(key, 'trashed');
+                    }
+                    if (add) {
+                        for (const row of changes.restore) updates.set(unitKey(row), 'owned');
+                    }
+                    if (updates.size) {
+                        const units = Object.fromEntries(Object.entries(latest.units).map(([accountId, list]) => [
+                            accountId, list.map((unit) => {
+                                const state = updates.get(unitKey({ accountId, unit }));
+                                return state ? { ...unit, state, updatedAt: stamp } : unit;
+                            })
                         ]));
                         latest = { ...latest, units };
                     }
@@ -117,19 +179,23 @@
             }
 
             for (const [name, entries] of byAccount) {
-                if (!missingGroups(entries, previous, sourceIndex(data)).length) continue;
-                await prepareLookup();
-                checkActive();
+                const linkOnly = mapNewAccount && accountChange.newName === name;
+                if (!linkOnly && !missingGroups(entries, previous, sourceIndex(data, renameName), renameName).length) continue;
                 const mapped = mappedAccount(data, name);
+                if (!mapped && !manual && skipped.has(name)) continue;
                 const choice = mapped ? { accountId: mapped.id } : await chooseAccount(name,
                     owned.ordered(data.accounts.filter((account) => account.state === 'owned')));
                 checkActive();
-                if (!choice) continue;
+                if (!choice) {
+                    skipped.add(name);
+                    continue;
+                }
+                skipped.delete(name);
 
                 data = await store.update((latest) => {
                     checkActive();
-                    const missing = missingGroups(entries, previous, sourceIndex(latest));
-                    if (!missing.length) return latest;
+                    const missing = missingGroups(entries, previous, sourceIndex(latest, renameName), renameName);
+                    if (!linkOnly && !missing.length) return latest;
                     const stamp = now();
                     let account = mappedAccount(latest, name);
                     if (!account) {
@@ -146,17 +212,18 @@
                     }
 
                     const inputs = [];
-                    for (const { rid, name: original, count, lower, seen } of missing) {
-                        // 防止備份的異常數量讓頁面卡住，也避免為一筆紀錄組出超大的雲端文件。
-                        if (count - lower > 5000 || !Number.isSafeInteger(count)) {
+                    for (const { rid, name: character, count, missing: quantity, seen } of missing) {
+                        const maxK = seen.reduce((max, { unit }) => Math.max(max, unit.from.k), 0);
+                        // 防止異常數量卡住頁面，或讓來源序號超出安全整數。
+                        if (quantity > 5000 || !Number.isSafeInteger(count) || !Number.isSafeInteger(maxK + quantity)) {
                             throw new Error('單筆紀錄的角色數量過大，請修正抽卡紀錄後再加入。');
                         }
-                        const cid = lookupCid(original);
-                        for (let k = lower + 1; k <= count; k++) {
-                            if (!seen.has(k)) inputs.push({ id: newId('u'), name: original, cid, from: { rid, name: original, k } });
+                        const cid = lookupCid(character);
+                        for (let i = 1; i <= quantity; i++) {
+                            inputs.push({ id: newId('u'), name: character, cid, from: { rid, name: character, k: maxK + i } });
                         }
                     }
-                    return owned.addGachaUnits(latest, account.id, inputs, stamp);
+                    return inputs.length ? owned.addGachaUnits(latest, account.id, inputs, stamp) : latest;
                 });
                 checkActive();
                 onSaved(data, true);

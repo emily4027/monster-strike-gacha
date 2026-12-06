@@ -166,6 +166,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const nameHtml = (name, withTitle) => (nameDisplay ? nameDisplay.nameHtml(name, withTitle) : escapeHtml(name));
     const notesHtml = (notes, tag) => (nameDisplay ? nameDisplay.notesHtml(notes, tag) : escapeHtml(notes));
     let rosterLoad;
+    let characterPoolsLoad;
     const ownedPage = window.GachaOwnedPage?.createOwnedPage({
         getRecords: () => records,
         canUse: () => tabState.attached() && !isCloudLoading
@@ -174,7 +175,8 @@ document.addEventListener('DOMContentLoaded', () => {
         notify: (message) => showToast(message, 'error', TOAST_LONG_MS),
         downloadJson,
         lookupCid: (name) => nameDisplay?.characterId?.(name) || null,
-        prepareLookup: () => rosterLoad
+        prepareLookup: () => Promise.all([rosterLoad, characterPoolsLoad]),
+        renameName: (name) => window.CharacterPools?.fixCharacterName?.(characterNameFixes, name) ?? name
     });
     let lastView = null;             // 上次畫的篩選結果 (換名稱顯示時只重畫名稱)
 
@@ -871,12 +873,18 @@ document.addEventListener('DOMContentLoaded', () => {
         return recordsWriteFailed || !tabState.attached() ? null : records;
     }
 
-    function saveWithOwnedChange(before, changedIds, rename, add = true, saveRecords = saveData) {
-        if (!ownedPage) return saveRecords();
-        ownedPage.commit(saveRecords, (saved) => ({
+    function saveWithOwnedChange(before, changedIds, accountChange, add = true) {
+        if (!ownedPage) return saveData();
+        return ownedPage.commit(saveData, (saved) => ({
             before,
-            after: (changedIds ? saved.filter(({ id }) => changedIds.has(id)) : saved).map((record) => ({ ...record })),
-            add, rename: rename && { ...rename, keepOld: saved.some((record) => record.account === rename.oldName) }
+            after: saved.filter(({ id }) => changedIds.has(id)).map((record) => ({ ...record })),
+            add,
+            accountChange: accountChange && {
+                ...accountChange,
+                oldNameStillUsed: saved.some(({ account }) => account === accountChange.oldName),
+                targetExists: saved.some(({ id, account }) => id !== accountChange.id && account === accountChange.newName)
+            },
+            onAccountMove: () => showToast('這筆紀錄的持有角色仍在原帳號', 'info', TOAST_LONG_MS)
         }));
     }
 
@@ -906,7 +914,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // 6. 角色字串格式化與活動清單
     // =====================================================
     // 整理所有紀錄：活動名稱 (空白整理 + 舊名稱自動對應新名稱) 與獲得角色格式
-    function normalizeAllRecords() {
+    function normalizeAllRecords({ save = true } = {}) {
         const aliasMap = buildAliasMap();
         let hasChanges = false;
         const lib = window.CharacterPools;
@@ -932,7 +940,7 @@ document.addEventListener('DOMContentLoaded', () => {
         });
 
         if (hasChanges) {
-            saveData();
+            if (save) saveData();
             console.log('Records have been auto-normalized.');
         }
     }
@@ -1791,7 +1799,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const accountUsed = account;
         const before = [];
         const changedIds = new Set();
-        let rename;
+        let accountChange;
 
         if (editMode) {
             if (account === '--batch--') {
@@ -1829,9 +1837,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (recordToUpdate) {
                     before.push({ ...recordToUpdate });
                     changedIds.add(recordToUpdate.id);
-                    // 只有移到「還沒有任何紀錄」的新名稱才當成帳號改名；移到既有帳號不改持有帳號對應
-                    if (recordToUpdate.account !== account && !records.some((r) => r.account === account)) {
-                        rename = { oldName: recordToUpdate.account, newName: account };
+                    if (recordToUpdate.account !== account) {
+                        accountChange = { id: recordToUpdate.id, oldName: recordToUpdate.account, newName: account };
                     }
                     recordToUpdate.account = account;
                     recordToUpdate.event = event;
@@ -1859,7 +1866,7 @@ document.addEventListener('DOMContentLoaded', () => {
             showToast('紀錄已儲存！', 'success');
         }
 
-        saveWithOwnedChange(before, changedIds, rename);
+        saveWithOwnedChange(before, changedIds, accountChange);
         resetFormState();
         renderAll();
 
@@ -2195,12 +2202,11 @@ document.addEventListener('DOMContentLoaded', () => {
                         showToast('載入失敗！檔案裡沒有格式正確的紀錄，目前的紀錄沒有更動。', 'error');
                         return;
                     }
-                    const before = records;
                     const dropped = setRecords(jsonData);
-                    normalizeAllRecords();
-                    // 登入時載入空的備份檔才算刪光 (未登入時不算，登入後以雲端為準)
-                    saveWithOwnedChange(before, null, null, false,
-                        () => saveData({ deleteAll: !!currentUser && jsonData.length === 0 }));
+                    const deleteAll = !!currentUser && jsonData.length === 0;
+                    // 備份只取代抽卡紀錄，持有角色保留原來的來源與狀態。
+                    normalizeAllRecords({ save: false });
+                    saveData({ deleteAll });
                     renderAll();
                     showToast(
                         dropped > 0 ? `備份已載入，已略過 ${dropped} 筆格式不正確的紀錄` : '備份已成功載入！',
@@ -2416,7 +2422,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // 雲端活動清單 (有資料時取代 events.json)，不阻塞畫面
         refreshMasterEventsFromCloud();
-        loadCharacterPools();
+        characterPoolsLoad = loadCharacterPools();
         rosterLoad = loadNameDisplay();
         if (!cachedEvents) loadStaticEvents();
     }

@@ -2,7 +2,7 @@
 (function (root) {
     'use strict';
 
-    function createOwnedPage({ getRecords, canUse, render, notify, downloadJson, lookupCid, prepareLookup }) {
+    function createOwnedPage({ getRecords, canUse, render, notify, downloadJson, lookupCid, prepareLookup, renameName }) {
         const O = root.MSOwned;
         const syncApi = root.GachaOwnedSync;
         const button = document.getElementById('owned-add-pending');
@@ -45,8 +45,8 @@
         }
 
         const sync = syncApi?.createOwnedSync({
-            owned: O, chooseAccount, lookupCid,
-            confirmTrash: (count) => root.confirm('要不要把對應的 ' + count + ' 隻持有角色一併丟垃圾桶？'),
+            owned: O, chooseAccount, lookupCid, renameName,
+            confirmTrash: (message) => root.confirm(message),
             newId: (prefix) => O.makeId(prefix, root.crypto.randomUUID())
         });
 
@@ -178,7 +178,7 @@
         button.addEventListener('click', async () => {
             button.disabled = true;
             try {
-                await apply(() => ({ after: getRecords().map((record) => ({ ...record })) }));
+                await apply(() => ({ after: getRecords().map((record) => ({ ...record })), manual: true }));
             } finally {
                 button.disabled = false;
             }
@@ -194,7 +194,7 @@
         return {
             open, commit, refresh,
             pendingIds(records) {
-                const pending = canUse() && syncApi ? syncApi.pendingRecords(records, data || { units: {} }) : [];
+                const pending = canUse() && syncApi ? syncApi.pendingRecords(records, data || { units: {} }, renameName) : [];
                 button.hidden = pending.length === 0;
                 return new Set(data ? pending.map(({ id }) => id) : []);
             }

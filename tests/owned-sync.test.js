@@ -59,7 +59,8 @@ for (const confirmed of [true, false]) {
         const before = [record('亞森*2')];
         await f.sync.apply(f.store, { after: before });
         await f.sync.apply(f.store, { before, after: [] });
-        assert.deepEqual(counts, [2]);
+        assert.equal(counts.length, 1);
+        assert.match(counts[0], /2 隻.*\n亞森、亞森\n持有帳號.*主帳/);
         assert.deepEqual(units(f.store.read()).map(({ state }) => state), Array(2).fill(confirmed ? 'trashed' : 'owned'));
     });
 }
@@ -87,7 +88,7 @@ test('第一次選既有帳號，改名後更新對應且維持持有帳號名�
     await f.sync.apply(f.store, { after: before });
     await f.sync.apply(f.store, {
         before, after: [record('亞森、尼奧', { account: '主帳改名' })],
-        rename: { oldName: '主帳', newName: '主帳改名', keepOld: false }
+        accountChange: { id: 42, oldName: '主帳', newName: '主帳改名', oldNameStillUsed: false, targetExists: false }
     });
     assert.deepEqual(choices, ['主帳']);
     assert.deepEqual(f.store.read().accounts[0], {
@@ -117,15 +118,18 @@ test('舊紀錄一次加入可重跑，取消某帳號時只保留該帳號的�
     assert.equal(units(f.store.read()).length, 3);
 });
 
-test('在單筆編輯中另取帳號名時，其他仍用舊名的紀錄保留帳號對應', async () => {
-    const f = fixture();
+test('在單筆編輯中另取帳號名，舊名仍有紀錄就詢問新帳號對應', async () => {
+    const choices = [];
+    const f = fixture({ chooseAccount: (name) => { choices.push(name); return { create: true }; } });
     const before = [record('亞森')];
     await f.sync.apply(f.store, { after: before });
     await f.sync.apply(f.store, {
         before, after: [record('亞森', { account: '主帳改名' })],
-        rename: { oldName: '主帳', newName: '主帳改名', keepOld: true }
+        accountChange: { id: 42, oldName: '主帳', newName: '主帳改名', oldNameStillUsed: true, targetExists: false }
     });
-    assert.deepEqual(f.store.read().accounts[0].gachaNames, ['主帳', '主帳改名']);
+    assert.deepEqual(choices, ['主帳', '主帳改名']);
+    assert.deepEqual(f.store.read().accounts.map(({ gachaNames }) => gachaNames), [['主帳'], ['主帳改名']]);
+    assert.equal(units(f.store.read()).length, 1);
 });
 
 test('異常的大量角色先保留待加入，持有清單不寫入半筆', async () => {
@@ -140,4 +144,241 @@ test('抽卡紀錄未存成功時略過持有清單更新', () => {
     let called = false;
     saveThenSync(() => null, () => { called = true; });
     assert.equal(called, false);
+});
+
+test('舊名合併後依角色數量比對，補建從最大序號接續', async () => {
+    const renameName = (name) => ['舊甲', '舊乙'].includes(name) ? '新角' : name;
+    const f = fixture({ renameName });
+    let data = O.addAccount(O.emptyRoster(), { id: 'a_old', name: '原持有帳號', now: 1 });
+    data = O.addGachaUnits(data, 'a_old', ['舊甲', '舊乙'].map((name, i) => ({
+        id: 'u_old' + i, name, cid: null, from: { rid: '42', name, k: 5 }
+    })), 2);
+    await f.store.update(() => data);
+    const before = [record('新角*2')];
+    assert.deepEqual(pendingRecords(before, data, renameName), []);
+    await f.sync.apply(f.store, { after: before });
+    assert.deepEqual(f.store.read(), data);
+    await f.sync.apply(f.store, { before, after: [record('新角*3')] });
+    assert.deepEqual(units(f.store.read()).map(({ name, from }) => [name, from.name, from.k]), [
+        ['舊甲', '舊甲', 5], ['舊乙', '舊乙', 5], ['新角', '新角', 6]
+    ]);
+});
+
+test('改回原數量會逐隻還原同來源的角色，保留識別字與註記', async () => {
+    const f = fixture();
+    const full = [record('亞森*3')];
+    const reduced = [record('亞森')];
+    const partial = [record('亞森*2')];
+    await f.sync.apply(f.store, { after: full });
+    const accountId = f.store.read().accounts[0].id;
+    const { id } = units(f.store.read())[1];
+    await f.store.update((data) => O.setUnitTags(data, accountId, id, ['同族'], 10));
+    const original = units(f.store.read());
+    await f.sync.apply(f.store, { before: full, after: reduced });
+    assert.deepEqual(units(f.store.read()).map(({ state }) => state), ['owned', 'trashed', 'trashed']);
+    await f.sync.apply(f.store, { before: reduced, after: partial });
+    assert.deepEqual(units(f.store.read()).map(({ state }) => state), ['owned', 'owned', 'trashed']);
+    await f.sync.apply(f.store, { before: partial, after: full });
+    assert.deepEqual(units(f.store.read()), original);
+    const empty = [record('無')];
+    await f.sync.apply(f.store, { before: full, after: empty });
+    assert.ok(units(f.store.read()).every(({ state }) => state === 'trashed'));
+    await f.sync.apply(f.store, { before: empty, after: full });
+    assert.deepEqual(units(f.store.read()), original);
+});
+
+test('同名對應依持有數量、order、id 決定，排除垃圾桶帳號及角色', async () => {
+    const f = fixture({ chooseAccount: () => assert.fail('已有對應') });
+    let data = O.emptyRoster();
+    for (const id of ['a_empty', 'a_z', 'a_b', 'a_a']) {
+        data = O.addAccount(data, { id, name: id, now: 1 });
+        data.accounts.at(-1).gachaNames = ['主帳'];
+        data = O.addUnit(data, id, { id: 'u_' + id, name: '舊角色', now: 2 });
+    }
+    data.units.a_empty[0].state = 'trashed';
+    data.accounts.at(-1).order = 2;
+    await f.store.update(() => data);
+    await f.sync.apply(f.store, { after: [record('亞森')] });
+    assert.deepEqual(f.store.read().units.a_z.map(({ name }) => name), ['舊角色', '亞森']);
+    await f.store.update((latest) => O.trashAccount(latest, 'a_z', 3));
+    await f.sync.apply(f.store, { after: [record('尼奧', { id: 43 })] });
+    assert.deepEqual(f.store.read().units.a_a.map(({ name }) => name), ['舊角色', '尼奧']);
+});
+
+test('排除抽卡描述及問號，保留帶數字或含相同字的角色名', async () => {
+    const f = fixture();
+    await f.sync.apply(f.store, {
+        after: [record('10連、１０連、N連、保底、石、50石、？？…、?、??抽、無、2B、石田雨龍、寶石、尼奧')]
+    });
+    assert.deepEqual(units(f.store.read()).map(({ name }) => name), ['2B', '石田雨龍', '寶石', '尼奧']);
+});
+
+test('先略過後，同帳號自動加入不重問，按一次加入才再問', async () => {
+    const choices = [];
+    const f = fixture({ chooseAccount: (name) => {
+        choices.push(name);
+        return choices.length === 1 ? null : { create: true };
+    } });
+    const first = record('亞森');
+    const second = record('尼奧', { id: 43 });
+    await f.sync.apply(f.store, { after: [first] });
+    await f.sync.apply(f.store, { after: [second] });
+    assert.deepEqual(choices, ['主帳']);
+    assert.deepEqual(pendingRecords([first, second], f.store.read()), [first, second]);
+    await f.sync.apply(f.store, { after: [first, second], manual: true });
+    assert.deepEqual(choices, ['主帳', '主帳']);
+    assert.deepEqual(pendingRecords([first, second], f.store.read()), []);
+});
+
+test('刪光確認最多列五隻角色及總數，並列持有帳號名稱', async () => {
+    const f = fixture({ confirmTrash: (message) => {
+        assert.match(message, /亞森、貝塔、伽瑪、德爾塔、艾普西隆等 6 隻/);
+        assert.doesNotMatch(message, /澤塔/);
+        assert.match(message, /持有帳號.*主帳.*副帳/);
+        return false;
+    } });
+    const before = [record('亞森、貝塔、伽瑪、德爾塔、艾普西隆'), record('澤塔', { id: 43, account: '副帳' })];
+    await f.sync.apply(f.store, { after: before });
+    await f.sync.apply(f.store, { before, add: false });
+    assert.ok(units(f.store.read()).every(({ state }) => state === 'owned'));
+});
+
+
+function pageFixture(initial, held, { file, fixes } = {}) {
+    const fs = require('node:fs');
+    const vm = require('node:vm');
+    const pools = require('../../monster-strike-gacha-data/pools.js');
+    const writes = [];
+    const prompts = [];
+    const elements = new Map();
+    const storage = new Map([[O.LOCAL_KEY, JSON.stringify(held)]]);
+    let dialogs = 0;
+    const document = {
+        addEventListener(event, listener) { listener(); },
+        querySelector: () => ({}),
+        getElementById(id) {
+            if (!elements.has(id)) elements.set(id, {
+                style: {}, options: [], classList: { add() {}, remove() {} },
+                closest: () => ({ style: {} }),
+                replaceChildren(...options) { this.value = options[0].value; },
+                addEventListener(event, listener) { this[event] = listener; },
+                showModal() { dialogs++; }
+            });
+            return elements.get(id);
+        }
+    };
+    const context = vm.createContext({
+        document, MSOwned: O, CharacterPools: pools,
+        GachaOwnedSync: require('../owned-sync.js'), GachaNotes: require('../notes.js'),
+        GachaStorage: require('../storage.js'),
+        GachaSync: { createTabState: () => ({
+            attached: () => true, getOwner: () => null,
+            write(list) { writes.push(JSON.parse(JSON.stringify(list))); return list; }
+        }) },
+        localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
+        navigator: {}, crypto: { randomUUID: () => 'new' },
+        addEventListener() {}, setTimeout() {}, clearTimeout() {},
+        confirm(message) { prompts.push(message); return true; },
+        Option: function (label, value, defaultSelected, selected) { Object.assign(this, { label, value, selected }); },
+        FileReader: class {
+            readAsText() { this.onload({ target: { result: JSON.stringify(file) } }); }
+        },
+        initial: JSON.stringify(initial), fixes
+    });
+    context.window = context;
+    vm.runInContext(fs.readFileSync(require.resolve('../owned-page.js'), 'utf8'), context);
+    const script = fs.readFileSync(require.resolve('../script.js'), 'utf8');
+    // 保留實際存檔、事件與持有同步，略過無關的登入啟動和畫面渲染。
+    const boot = /    store\.migrate\(\);\s*checkAuthCache\(\);\s*bindEvents\(\);\s*init\(\);/;
+    assert.match(script, boot);
+    vm.runInContext(script.replace(boot, `
+        records = JSON.parse(window.initial);
+        characterNameFixes = window.fixes;
+        renderAll = () => {};
+        resetFormState = () => {};
+        updateCloudStatus = () => {};
+        ownedPage.open(null);
+        bindDataEvents();
+        window.controls = {
+            flush: () => ownedPage.refresh(),
+            pending: () => [...ownedPage.pendingIds(records)],
+            edit(id, name) {
+                const record = records.find((row) => row.id === id);
+                globalEditMode = editMode = isAddingNewAccount = true;
+                editingRecordId = id;
+                editingAccountOriginal = record.account;
+                editEventName = record.event;
+                accountInput.value = name;
+                eventInput.value = record.event;
+                dateInput.value = record.date;
+                notesInput.value = record.notes;
+                tagSelect.value = record.tag;
+                pullsInput.value = record.pulls;
+                handleFormSubmit({ preventDefault() {} });
+            }
+        };
+    `), context);
+    return {
+        ...context.controls, writes, prompts, elements, get dialogs() { return dialogs; },
+        held: () => JSON.parse(storage.get(O.LOCAL_KEY)),
+        importFile() { elements.get('import-file-input').change({ target: { files: [{ name: '備份.json' }] } }); },
+        closeDialog(value) {
+            const dialog = elements.get('owned-account-dialog');
+            dialog.returnValue = value;
+            dialog.close();
+        }
+    };
+}
+
+const savedRecord = (notes, fields) => ({ ...record(notes, {
+    event: '活動', date: '2026-12-07', pulls: 10, ...fields
+}) });
+
+test('載入備份只存抽卡紀錄，保留已連結和失去來源的持有角色', async () => {
+    const f = fixture();
+    const initial = [savedRecord('砲姐-2(同族)'), savedRecord('尼奧', { id: 43 })];
+    await f.sync.apply(f.store, { after: initial });
+    const held = f.store.read();
+    const page = pageFixture(initial, held, {
+        file: [savedRecord('砲姐-2(同族)'), savedRecord('亞森', { id: 44 })],
+        fixes: require('../../monster-strike-gacha-data/pools.js').readNameFixes({
+            renames: [{ from: '砲姐', to: '御坂美琴' }]
+        })
+    });
+    page.importFile();
+    await page.flush();
+    assert.equal(page.writes.length, 1);
+    assert.deepEqual(page.writes[0].map(({ notes }) => notes), ['御坂美琴-2(同族)', '亞森']);
+    assert.deepEqual(page.held(), held);
+    assert.deepEqual(Array.from(page.pending()), [44]);
+    assert.equal(page.dialogs, 0);
+    assert.equal(page.prompts.length, 1);
+    assert.match(page.prompts[0], /會取代目前的 2 筆紀錄/);
+});
+
+test('編輯單筆時，舊名仍有紀錄就預選新建，移往既有帳號則提示角色留在原帳號', async () => {
+    const f = fixture();
+    const initial = [
+        savedRecord('亞森'), savedRecord('尼奧', { id: 43, date: '2026-12-06' }),
+        savedRecord('瑪娜', { id: 44, account: '副帳', date: '2026-12-05' })
+    ];
+    await f.sync.apply(f.store, { after: initial });
+    const held = f.store.read();
+    const page = pageFixture(initial, held);
+    await page.flush();
+    page.edit(42, '新帳');
+    await new Promise(setImmediate);
+    assert.equal(page.dialogs, 1);
+    assert.equal(page.elements.get('owned-account-select').value, 'new');
+    page.closeDialog('apply');
+    await page.flush();
+    assert.deepEqual(page.held().accounts.map(({ gachaNames }) => gachaNames), [['主帳'], ['副帳'], ['新帳']]);
+    assert.deepEqual(page.held().units, held.units);
+
+    page.edit(42, '副帳');
+    await page.flush();
+    assert.equal(page.dialogs, 1);
+    assert.equal(page.writes.at(-1).find(({ id }) => id === 42).account, '副帳');
+    assert.equal(page.elements.get('toast-message').textContent, '這筆紀錄的持有角色仍在原帳號');
+    assert.deepEqual(page.held().units, held.units);
 });

@@ -52,6 +52,7 @@
             modeKey: ready ? lib.NAME_MODE_KEY : null,
             hasRoster: () => !!index,
             getMode: () => mode,
+            characterId: (name) => index && lib.lookupCharacter?.(index, name)?.id || null,
             setRoster(data) { roster = data; rebuild(); },
             setFixes(value) { fixes = value; rebuild(); },
             // get：讀設定的函式 (key → 字串或 null)。回傳模式有沒有變

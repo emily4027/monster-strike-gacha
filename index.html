@@ -220,11 +220,13 @@
         <div class="section-card ms-card mt-4">
             <div class="card-header ms-card-head">
                 <h2 id="history-table-title" class="ms-card-title"><i class="bi bi-table"></i> 歷史紀錄 (Tidy Data)</h2>
+                <button type="button" id="owned-add-pending" class="ms-btn ms-btn-sm" hidden>一次加入持有清單</button>
                 <!-- 欄寬有調整過才顯示 -->
                 <button type="button" id="reset-col-widths-btn" class="ms-btn ms-btn-sm" title="把所有欄位恢復成預設寬度" hidden>
                     <i class="bi bi-arrow-counterclockwise"></i> 重設欄寬
                 </button>
             </div>
+            <p id="owned-notice" class="alert alert-warning m-2" role="status" hidden></p>
             <div class="table-responsive">
                 <!-- 欄寬可以拖曳表頭右側的分隔線調整 (雙擊分隔線恢復該欄預設)，記在這個瀏覽器 -->
                 <table class="table table-striped table-hover align-middle history-table" id="history-table">
@@ -393,6 +395,22 @@
       </div>
     </div>
 
+    <dialog id="owned-account-dialog" class="p-0 border-0 rounded" aria-labelledby="owned-account-title">
+        <form method="dialog" class="modal-content">
+            <div class="modal-header">
+                <h2 class="modal-title fs-5" id="owned-account-title">對應持有帳號</h2>
+            </div>
+            <div class="modal-body">
+                <label class="form-label text-break" id="owned-account-message" for="owned-account-select"></label>
+                <select class="form-select" id="owned-account-select"></select>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" value="cancel">先略過</button>
+                <button class="btn btn-primary" value="apply">確定</button>
+            </div>
+        </form>
+    </dialog>
+
     <!-- Firebase SDK -->
     <script type="module">
         // Firebase 初始化改由工具箱共用檔提供（app、auth 與其他工具共用同一份設定）
@@ -428,6 +446,9 @@
     <script src="/monster-strike-gacha-data/pools.js" defer></script>
     <!-- 角色名稱顯示 -->
     <script src="display.js" defer></script>
+    <script src="/monster-strike-toolbox/shared/owned.js" defer></script>
+    <script src="owned-sync.js" defer></script>
+    <script src="owned-page.js" defer></script>
     <script src="script.js" defer></script>
     <!-- 引入 Bootstrap JS (for Modal) -->
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" defer></script>

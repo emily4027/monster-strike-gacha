@@ -165,6 +165,19 @@ document.addEventListener('DOMContentLoaded', () => {
     const nameDisplay = createNameDisplay ? createNameDisplay(window.CharacterPools, escapeHtml) : null;
     const nameHtml = (name, withTitle) => (nameDisplay ? nameDisplay.nameHtml(name, withTitle) : escapeHtml(name));
     const notesHtml = (notes, tag) => (nameDisplay ? nameDisplay.notesHtml(notes, tag) : escapeHtml(notes));
+    let rosterLoad;
+    let characterPoolsLoad;
+    const ownedPage = window.GachaOwnedPage?.createOwnedPage({
+        getRecords: () => records,
+        canUse: () => tabState.attached() && !isCloudLoading
+            && (currentUser ? isCloudMode && tabState.getOwner() === currentUser.uid : !tabState.getOwner()),
+        render: renderNames,
+        notify: (message) => showToast(message, 'error', TOAST_LONG_MS),
+        downloadJson,
+        lookupCid: (name) => nameDisplay?.characterId?.(name) || null,
+        prepareLookup: () => Promise.all([rosterLoad, characterPoolsLoad]),
+        renameName: (name) => window.CharacterPools?.fixCharacterName?.(characterNameFixes, name) ?? name
+    });
     let lastView = null;             // 上次畫的篩選結果 (換名稱顯示時只重畫名稱)
 
     function showToast(message, type = 'success', duration = TOAST_DURATION_MS) {
@@ -178,7 +191,9 @@ document.addEventListener('DOMContentLoaded', () => {
     // 本機儲存包裝：隱私模式或容量滿時 localStorage 會丟例外，
     // 讀取失敗當作沒資料；寫入失敗提示一次，避免默默中斷流程
     let storageWarned = false;
+    let recordsWriteFailed = false;
     const store = createStore(() => window.localStorage, (key, error) => {
+        if (key === LOCAL_RECORDS_KEY) recordsWriteFailed = true;
         console.error('本機儲存失敗', key, error);
         if (!storageWarned) {
             storageWarned = true;
@@ -763,7 +778,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     isCloudMode = true;
                     isCloudLoading = true;
                     updateCloudStatus('saving', '正在從雲端載入...');
+                    ownedPage?.open(user);
                     await Promise.all([loadFromCloud(), checkAdminStatus(user)]);
+                    renderNames();
                 } else {
                     sessionStorage.removeItem(USER_CACHE_KEY);
                     renderAuthUI(null);
@@ -781,6 +798,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         if (userInitiatedLogout && !backedUp) showToast('已登出，本機上的雲端紀錄已清除', 'info');
                     }
                     userInitiatedLogout = false;
+                    ownedPage?.open(null);
                 }
             });
 
@@ -840,6 +858,7 @@ document.addEventListener('DOMContentLoaded', () => {
         dateFilterDirty = true;
         // 先併入其他分頁寫在 localStorage 的修改再寫入；雲端存檔成功後才清除「未上傳」標記。
         // 呼叫端之後都要 renderAll，併入的紀錄才會顯示
+        recordsWriteFailed = false;
         records = tabState.write(records, { unsynced: true, deleteAll });
 
         // 雲端載入中：只存本機，載入完成後再和雲端合併
@@ -851,6 +870,22 @@ document.addEventListener('DOMContentLoaded', () => {
         } else if (!isCloudMode) {
             updateCloudStatus('offline', '離線模式 (已存本地)');
         }
+        return recordsWriteFailed || !tabState.attached() ? null : records;
+    }
+
+    function saveWithOwnedChange(before, changedIds, accountChange, add = true) {
+        if (!ownedPage) return saveData();
+        return ownedPage.commit(saveData, (saved) => ({
+            before,
+            after: saved.filter(({ id }) => changedIds.has(id)).map((record) => ({ ...record })),
+            add,
+            accountChange: accountChange && {
+                ...accountChange,
+                oldNameStillUsed: saved.some(({ account }) => account === accountChange.oldName),
+                targetExists: saved.some(({ id, account }) => id !== accountChange.id && account === accountChange.newName)
+            },
+            onAccountMove: () => showToast('這筆紀錄的持有角色仍在原帳號', 'info', TOAST_LONG_MS)
+        }));
     }
 
     function loadRecords() {
@@ -879,7 +914,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // 6. 角色字串格式化與活動清單
     // =====================================================
     // 整理所有紀錄：活動名稱 (空白整理 + 舊名稱自動對應新名稱) 與獲得角色格式
-    function normalizeAllRecords() {
+    function normalizeAllRecords({ save = true } = {}) {
         const aliasMap = buildAliasMap();
         let hasChanges = false;
         const lib = window.CharacterPools;
@@ -905,7 +940,7 @@ document.addEventListener('DOMContentLoaded', () => {
         });
 
         if (hasChanges) {
-            saveData();
+            if (save) saveData();
             console.log('Records have been auto-normalized.');
         }
     }
@@ -1087,6 +1122,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (selectedDate !== 'all') title += ` (${selectedDate})`;
         historyTableTitle.innerHTML = `<i class="bi bi-table"></i> ${escapeHtml(title)}`;
 
+        const pending = ownedPage?.pendingIds(records);
         const sortedRecords = [...filteredRecords].sort((a, b) => b.date.localeCompare(a.date));
         const fragment = document.createDocumentFragment();
         sortedRecords.forEach((record) => {
@@ -1095,7 +1131,8 @@ document.addEventListener('DOMContentLoaded', () => {
             const cleanEventName = getCleanEventName(record.event, record.date);
             const cleanNotes = getCleanNotes(record.notes);
             row.innerHTML = `
-                <td>${escapeHtml(record.date)}</td><td>${escapeHtml(cleanEventName)}</td><td>${escapeHtml(record.account)}</td><td>${record.pulls}</td><td>${notesHtml(cleanNotes, record.tag)}</td> 
+                <td>${escapeHtml(record.date)}</td><td>${escapeHtml(cleanEventName)}</td><td>${escapeHtml(record.account)}</td><td>${record.pulls}</td><td>${notesHtml(cleanNotes, record.tag)}${pending?.has(record.id)
+                    ? ' <span class="badge text-bg-secondary">還沒加入持有清單</span>' : ''}</td>
                 <td class="text-nowrap">
                     <button class="btn btn-warning btn-sm me-2" data-id="${record.id}" title="編輯"><i class="bi bi-pencil"></i></button>
                     <button class="btn btn-danger btn-sm" data-id="${record.id}" title="刪除"><i class="bi bi-trash"></i></button>
@@ -1760,6 +1797,9 @@ document.addEventListener('DOMContentLoaded', () => {
         if (account !== '--batch--' && (isNaN(pulls) || pulls < 0)) { showToast('請輸入有效的抽數！', 'error'); return; }
 
         const accountUsed = account;
+        const before = [];
+        const changedIds = new Set();
+        let accountChange;
 
         if (editMode) {
             if (account === '--batch--') {
@@ -1777,6 +1817,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 let updatedCount = 0;
                 records.forEach((r) => {
                     if (r.event === editEventName) {
+                        before.push({ ...r });
+                        changedIds.add(r.id);
                         r.event = event;
                         r.date = date;
                         r.tag = tag;
@@ -1793,6 +1835,11 @@ document.addEventListener('DOMContentLoaded', () => {
                     return;
                 }
                 if (recordToUpdate) {
+                    before.push({ ...recordToUpdate });
+                    changedIds.add(recordToUpdate.id);
+                    if (recordToUpdate.account !== account) {
+                        accountChange = { id: recordToUpdate.id, oldName: recordToUpdate.account, newName: account };
+                    }
                     recordToUpdate.account = account;
                     recordToUpdate.event = event;
                     recordToUpdate.date = date;
@@ -1801,7 +1848,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     recordToUpdate.notes = notes;
                     showToast('紀錄已更新！', 'success');
                 } else {
-                    records.push({ id: generateRecordId(), date, event, account, pulls, notes, tag });
+                    const id = generateRecordId();
+                    records.push({ id, date, event, account, pulls, notes, tag });
+                    changedIds.add(id);
                     showToast('已為此帳號新增紀錄！', 'success');
                 }
             }
@@ -1811,11 +1860,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 handleEventSelectChange();
                 return;
             }
-            records.push({ id: generateRecordId(), date, event, account, pulls, notes, tag });
+            const id = generateRecordId();
+            records.push({ id, date, event, account, pulls, notes, tag });
+            changedIds.add(id);
             showToast('紀錄已儲存！', 'success');
         }
 
-        saveData();
+        saveWithOwnedChange(before, changedIds, accountChange);
         resetFormState();
         renderAll();
 
@@ -1832,8 +1883,9 @@ document.addEventListener('DOMContentLoaded', () => {
         if (deleteButton) {
             const idToDelete = parseInt(deleteButton.getAttribute('data-id'), 10);
             if (confirm('確定要刪除這筆紀錄嗎？')) {
+                const before = records.filter((record) => record.id === idToDelete);
                 records = records.filter((record) => record.id !== idToDelete);
-                saveData();
+                saveWithOwnedChange(before, new Set([idToDelete]), null, false);
                 renderAll();
                 resetFormState();
                 showToast('紀錄已刪除', 'success');
@@ -2115,8 +2167,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     records = sanitizeRecords(tabState.clear(localOwner)).records;
                     dateFilterDirty = true;
                 } else {
+                    const before = records;
                     records = [];
-                    saveData();
+                    saveWithOwnedChange(before, new Set(before.map(({ id }) => id)), null, false);
                 }
                 renderAll();
                 resetFormState();
@@ -2150,9 +2203,10 @@ document.addEventListener('DOMContentLoaded', () => {
                         return;
                     }
                     const dropped = setRecords(jsonData);
-                    normalizeAllRecords();
-                    // 登入時載入空的備份檔才算刪光 (未登入時不算，登入後以雲端為準)
-                    saveData({ deleteAll: !!currentUser && jsonData.length === 0 });
+                    const deleteAll = !!currentUser && jsonData.length === 0;
+                    // 備份只取代抽卡紀錄，持有角色保留原來的來源與狀態。
+                    normalizeAllRecords({ save: false });
+                    saveData({ deleteAll });
                     renderAll();
                     showToast(
                         dropped > 0 ? `備份已載入，已略過 ${dropped} 筆格式不正確的紀錄` : '備份已成功載入！',
@@ -2354,6 +2408,8 @@ document.addEventListener('DOMContentLoaded', () => {
         initFirebaseAuth();
         loadToolboxMenu();
 
+        ownedPage?.open(null);
+
         // 有有效的本機快取就同步使用；沒有才在畫面出現後再抓 events.json，不擋第一次畫面
         const cachedEvents = loadEventsFromCache();
         renderAll();
@@ -2366,8 +2422,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // 雲端活動清單 (有資料時取代 events.json)，不阻塞畫面
         refreshMasterEventsFromCloud();
-        loadCharacterPools();
-        loadNameDisplay();
+        characterPoolsLoad = loadCharacterPools();
+        rosterLoad = loadNameDisplay();
         if (!cachedEvents) loadStaticEvents();
     }
 

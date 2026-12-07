@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 const { createNameDisplay } = require('../display.js');
 const { getCleanNotes, rankCharacters, formatCharacterString, recordedCharactersOf,
     characterCounts, adjustCharacterCount } = require('../notes.js');
@@ -67,6 +68,24 @@ test('排行：本名、形態與帶註記的同名編號合計，使用名冊�
     assert.deepEqual(rankCharacters(records, d.characterKey, d.characterBaseName), [
         { name: '莫比烏斯', count: 4 }, { name: '一休', count: 1 }, { name: '聖德太子', count: 1 }
     ]);
+});
+
+test('排行渲染：依模式換名，顯示譯標與名冊本名提示', () => {
+    const src = fs.readFileSync(path.join(__dirname, '../script.js'), 'utf8');
+    const render = src.match(/^    const CHAR_RANK_LIMIT = .*;\r?\n    function renderCharRankStats\([\s\S]*?^    }/m)[0];
+    const nameDisplay = make('base');
+    const container = {};
+    const renderRank = vm.runInNewContext(render + '\nrenderCharRankStats', {
+        rankCharacters, nameDisplay, characterKey: nameDisplay.characterKey, nameHtml: nameDisplay.nameHtml,
+        escapeHtml: esc, $: () => container
+    });
+    const records = [{ notes: `${FORM}*2、莫比烏斯` }];
+    renderRank(records);
+    assert.match(container.innerHTML, /title="莫比烏斯">莫比烏斯<\/span>/);
+    nameDisplay.setMode('final');
+    renderRank(records);
+    assert.match(container.innerHTML, /title="夢之王 莫比烏斯（原名：莫比烏斯）"><span class="shown-name">夢之王 莫比烏斯<span class="name-tr-badge"[^>]*>譯<\/span>/);
+    assert.match(container.innerHTML, /class="trend-value">3 隻<\/span>/);
 });
 
 test('角色按鈕：曾記過的角色去重，徽章加總，點加減保留原有形態名稱', () => {

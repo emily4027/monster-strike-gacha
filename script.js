@@ -1360,8 +1360,9 @@ document.addEventListener('DOMContentLoaded', () => {
             html += '<p><i>尚無資料</i></p>';
         } else {
             html += '<div class="trend-list">' + ranked.map(({ name, count }) => {
-                const text = escapeHtml(name);   // 名稱欄會截斷，title 要看得到全名
-                return `<div class="trend-row"><span class="trend-label char-rank-name" title="${text}">${text}</span>`
+                const shown = nameDisplay && nameDisplay.shownName(name);
+                const title = shown ? `${shown.name}（原名：${name}）` : name;   // 名稱欄會截斷，title 要看得到全名
+                return `<div class="trend-row"><span class="trend-label char-rank-name" title="${escapeHtml(title)}">${nameHtml(name, false)}</span>`
                 + `<span class="trend-track"><span class="trend-bar" style="width: ${Math.max(2, Math.round(count / max * 100))}%"></span></span>`
                 + `<span class="trend-value">${count.toLocaleString()} 隻</span></div>`;
             }).join('') + '</div>';

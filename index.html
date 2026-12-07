@@ -411,6 +411,19 @@
         </form>
     </dialog>
 
+    <dialog id="owned-rename-dialog" class="p-0 border-0 rounded" aria-labelledby="owned-rename-title">
+        <form method="dialog" class="modal-content">
+            <div class="modal-header">
+                <h2 class="modal-title fs-5" id="owned-rename-title">要同步修改持有角色名稱嗎？</h2>
+            </div>
+            <div class="modal-body text-break" id="owned-rename-message"></div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" value="different">當成不同角色</button>
+                <button class="btn btn-primary" id="owned-rename-apply" value="apply" autofocus></button>
+            </div>
+        </form>
+    </dialog>
+
     <!-- Firebase SDK -->
     <script type="module">
         // Firebase 初始化改由工具箱共用檔提供（app、auth 與其他工具共用同一份設定）

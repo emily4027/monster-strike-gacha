@@ -452,8 +452,8 @@ tr[data-tag="orb"] { border-left: 5px solid #ffc107; }
 .form-actions > div { display: flex; flex-wrap: wrap; gap: var(--ms-sp-2); }
 
 /* 持有帳號對應視窗（原生 dialog，不在 .modal 裡，Bootstrap 的 modal 變數吃不到，自己補底色） */
-#owned-account-dialog { width: min(420px, 92vw); background: var(--ms-surface); color: var(--ms-text, inherit); box-shadow: 0 12px 40px rgba(0, 0, 0, .35); }
-#owned-account-dialog .modal-content { background: transparent; border: 0; }
-#owned-account-dialog::backdrop { background: rgba(0, 0, 0, .5); }
-#owned-account-dialog .modal-header, #owned-account-dialog .modal-body, #owned-account-dialog .modal-footer { padding: .9rem 1.1rem; gap: .5rem; }
-#owned-account-dialog .modal-body { padding-top: 0; padding-bottom: 0; }
+:is(#owned-account-dialog, #owned-rename-dialog) { width: min(420px, 92vw); background: var(--ms-surface); color: var(--ms-text, inherit); box-shadow: 0 12px 40px rgba(0, 0, 0, .35); }
+:is(#owned-account-dialog, #owned-rename-dialog) .modal-content { background: transparent; border: 0; }
+:is(#owned-account-dialog, #owned-rename-dialog)::backdrop { background: rgba(0, 0, 0, .5); }
+:is(#owned-account-dialog, #owned-rename-dialog) .modal-header, :is(#owned-account-dialog, #owned-rename-dialog) .modal-body, :is(#owned-account-dialog, #owned-rename-dialog) .modal-footer { padding: .9rem 1.1rem; gap: .5rem; }
+:is(#owned-account-dialog, #owned-rename-dialog) .modal-body { padding-top: 0; padding-bottom: 0; }

@@ -169,6 +169,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let characterPoolsLoad;
     const ownedPage = window.GachaOwnedPage?.createOwnedPage({
         getRecords: () => records,
+        refreshDraws: () => withCloudLock(() => loadFromCloudLocked({ preserveForm: true })),
         canUse: () => tabState.attached() && !isCloudLoading
             && (currentUser ? isCloudMode && tabState.getOwner() === currentUser.uid : !tabState.getOwner()),
         render: renderNames,
@@ -629,7 +630,7 @@ document.addEventListener('DOMContentLoaded', () => {
         return backup;
     }
 
-    async function loadFromCloudLocked() {
+    async function loadFromCloudLocked({ preserveForm = false } = {}) {
         if (!currentUser) return;
         const uid = currentUser.uid;
         sessionStorage.removeItem(OLD_DATA_CACHE_PREFIX + uid);
@@ -673,7 +674,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 // 這台以前同步過才比對；重新登入的裝置不必每次登入都提示
                 if (oldBase) duplicates = duplicateSlotsText(newDuplicateSlots(local, records));
                 renderAll();
-                resetFormState();
+                if (!preserveForm) resetFormState();
                 if (!sameRecordSet(records, cloudClean)) saveData();
 
                 if (dropped > 0) {
@@ -873,12 +874,12 @@ document.addEventListener('DOMContentLoaded', () => {
         return recordsWriteFailed || !tabState.attached() ? null : records;
     }
 
-    function saveWithOwnedChange(before, changedIds, accountChange, add = true) {
+    function saveWithOwnedChange(before, changedIds, accountChange, add = true, editedRecordId) {
         if (!ownedPage) return saveData();
         return ownedPage.commit(saveData, (saved) => ({
             before,
             after: saved.filter(({ id }) => changedIds.has(id)).map((record) => ({ ...record })),
-            add,
+            add, editedRecordId,
             accountChange: accountChange && {
                 ...accountChange,
                 oldNameStillUsed: saved.some(({ account }) => account === accountChange.oldName),
@@ -1800,6 +1801,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const before = [];
         const changedIds = new Set();
         let accountChange;
+        let editedRecordId;
 
         if (editMode) {
             if (account === '--batch--') {
@@ -1835,6 +1837,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     return;
                 }
                 if (recordToUpdate) {
+                    editedRecordId = recordToUpdate.id;
                     before.push({ ...recordToUpdate });
                     changedIds.add(recordToUpdate.id);
                     if (recordToUpdate.account !== account) {
@@ -1866,7 +1869,7 @@ document.addEventListener('DOMContentLoaded', () => {
             showToast('紀錄已儲存！', 'success');
         }
 
-        saveWithOwnedChange(before, changedIds, accountChange);
+        saveWithOwnedChange(before, changedIds, accountChange, true, editedRecordId);
         resetFormState();
         renderAll();
 

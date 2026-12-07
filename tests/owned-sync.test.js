@@ -1,11 +1,24 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const O = require('../../monster-strike-toolbox/shared/owned.js');
-const { createOwnedSync, pendingRecords, saveThenSync } = require('../owned-sync.js');
+const { createOwnedSync, detectRename, pendingRecords, saveThenSync } = require('../owned-sync.js');
 const { createStore } = require('../storage.js');
 
 const record = (notes, fields = {}) => ({ id: 42, account: '主帳', tag: 'none', notes, ...fields });
 const units = (data) => Object.values(data.units).flat();
+
+test('改名偵測先套名稱修正，只接受同筆紀錄一增一減且隻數相同', () => {
+    const fix = (name) => name === '錯名' ? '舊名' : name;
+    assert.deepEqual(detectRename(record('舊名、錯名、亞森'), record('亞森*3'), fix), {
+        rid: '42', oldName: '舊名', newName: '亞森', count: 2, remaining: 0
+    });
+    assert.equal(detectRename(record('錯名'), record('舊名'), fix), null);
+    assert.equal(detectRename(record('舊名*2'), record('亞森')), null);
+    assert.equal(detectRename(record('舊名、尼奧'), record('亞森*2')), null);
+    assert.equal(detectRename(record('舊名*2'), record('亞森、尼奧')), null);
+    assert.equal(detectRename(record('舊名'), record('亞森', { id: 43 })), null);
+    assert.equal(detectRename(record('舊名'), record('亞森', { tag: 'orb' })), null);
+});
 
 function fixture(options = {}) {
     let sequence = 0;
@@ -75,6 +88,56 @@ test('編輯紀錄時保留原來的角色，只詢問減少的角色並加入�
     ]);
     await f.sync.apply(f.store, { after: before });
     assert.equal(units(f.store.read()).length, 3);
+});
+
+test('同意同步改名會接續新來源序號，保留其他帳號的角色、註記與垃圾桶狀態', async () => {
+    const fix = (name) => name === '錯名' ? '舊名' : name;
+    const f = fixture({
+        confirmRename: () => true, renameName: fix,
+        confirmTrash: () => assert.fail('改名不應詢問垃圾桶')
+    });
+    let base = O.addAccount(O.emptyRoster(), { id: 'a_main', name: '主帳', now: 1 });
+    base = O.addAccount(base, { id: 'a_sub', name: '副帳', now: 1 });
+    for (const [accountId, id, name, k] of [
+        ['a_main', 'u_old1', '舊名', 1], ['a_sub', 'u_old2', '錯名', 1], ['a_main', 'u_target', '亞森', 8]
+    ]) {
+        base = O.addGachaUnits(base, accountId, [{ id, name, cid: null, from: { rid: '42', name, k } }], 2);
+    }
+    base = O.trashUnit(O.setUnitTags(base, 'a_sub', 'u_old2', ['同族'], 3), 'a_sub', 'u_old2', 4);
+    await f.store.update(() => base);
+    const change = { before: [record('舊名*2、亞森')], after: [record('亞森*3')], editedRecordId: 42 };
+    await f.sync.apply(f.store, change);
+    const result = f.store.read();
+    await f.sync.apply(f.store, change);
+    assert.deepEqual(f.store.read(), result);
+    assert.deepEqual(units(result).map(({ id, name, cid, state, tags, from }) => [id, name, cid, state, tags, from.k]), [
+        ['u_old1', '亞森', 'c0012', 'owned', [], 9],
+        ['u_target', '亞森', null, 'owned', [], 8],
+        ['u_old2', '亞森', 'c0012', 'trashed', ['同族'], 10]
+    ]);
+    assert.deepEqual(pendingRecords(change.after, result), []);
+});
+
+test('部分改名只改減少的角色，選擇不同角色時沿用垃圾桶與新增流程', async () => {
+    for (const accepted of [true, false]) {
+        let trashPrompts = 0;
+        const f = fixture({
+            confirmRename: () => accepted, confirmTrash: () => { trashPrompts++; return true; }
+        });
+        const before = [record('舊名*2')];
+        const after = [record('舊名、亞森')];
+        await f.sync.apply(f.store, { after: before });
+        const original = units(f.store.read());
+        await f.sync.apply(f.store, { before, after, editedRecordId: 42 });
+        const result = units(f.store.read());
+        assert.deepEqual(result[0], original[0]);
+        assert.equal(result[1].id, original[1].id);
+        assert.equal(result[1].name, accepted ? '亞森' : '舊名');
+        assert.equal(result[1].state, accepted ? 'owned' : 'trashed');
+        assert.equal(result.length, accepted ? 2 : 3);
+        assert.equal(trashPrompts, accepted ? 0 : 1);
+        assert.deepEqual(pendingRecords(after, f.store.read()), []);
+    }
 });
 
 test('第一次選既有帳號，改名後更新對應且維持持有帳號名稱', async () => {
@@ -302,7 +365,7 @@ function pageFixture(initial, held, { file, fixes } = {}) {
         window.controls = {
             flush: () => ownedPage.refresh(),
             pending: () => [...ownedPage.pendingIds(records)],
-            edit(id, name) {
+            edit(id, name, notes) {
                 const record = records.find((row) => row.id === id);
                 globalEditMode = editMode = isAddingNewAccount = true;
                 editingRecordId = id;
@@ -311,7 +374,7 @@ function pageFixture(initial, held, { file, fixes } = {}) {
                 accountInput.value = name;
                 eventInput.value = record.event;
                 dateInput.value = record.date;
-                notesInput.value = record.notes;
+                notesInput.value = notes ?? record.notes;
                 tagSelect.value = record.tag;
                 pullsInput.value = record.pulls;
                 handleFormSubmit({ preventDefault() {} });
@@ -322,8 +385,8 @@ function pageFixture(initial, held, { file, fixes } = {}) {
         ...context.controls, writes, prompts, elements, get dialogs() { return dialogs; },
         held: () => JSON.parse(storage.get(O.LOCAL_KEY)),
         importFile() { elements.get('import-file-input').change({ target: { files: [{ name: '備份.json' }] } }); },
-        closeDialog(value) {
-            const dialog = elements.get('owned-account-dialog');
+        closeDialog(value, id = 'owned-account-dialog') {
+            const dialog = elements.get(id);
             dialog.returnValue = value;
             dialog.close();
         }
@@ -333,6 +396,62 @@ function pageFixture(initial, held, { file, fixes } = {}) {
 const savedRecord = (notes, fields) => ({ ...record(notes, {
     event: '活動', date: '2026-12-07', pulls: 10, ...fields
 }) });
+
+test('送出單筆編輯會開改名對話框，確認後隱藏一次加入按鈕', async () => {
+    const f = fixture();
+    const initial = [savedRecord('舊名*2')];
+    await f.sync.apply(f.store, { after: initial });
+    const held = f.store.read();
+    const page = pageFixture(initial, held);
+    await page.flush();
+    page.edit(42, '主帳', '亞森*2');
+    await new Promise(setImmediate);
+    assert.equal(page.dialogs, 1);
+    assert.match(page.elements.get('owned-rename-apply').textContent, /改名.*2 隻/);
+    page.closeDialog('apply', 'owned-rename-dialog');
+    await page.flush();
+    assert.equal(page.prompts.length, 0);
+    assert.equal(page.writes.at(-1)[0].notes, '亞森*2');
+    assert.deepEqual(units(page.held()).map(({ id }) => id), units(held).map(({ id }) => id));
+    assert.deepEqual(units(page.held()).map(({ from }) => from.name), ['亞森', '亞森']);
+    assert.deepEqual(Array.from(page.pending()), []);
+    assert.equal(page.elements.get('owned-add-pending').hidden, true);
+});
+
+test('其他工具同步改名後，已開啟的雲端抽卡頁會重讀紀錄且沒有待加入角色', async () => {
+    const fs = require('node:fs');
+    const vm = require('node:vm');
+    const f = fixture();
+    const initial = [savedRecord('舊名')];
+    await f.sync.apply(f.store, { after: initial });
+    let records = initial;
+    let channel;
+    const context = vm.createContext({
+        document: { getElementById: () => ({ addEventListener() {} }) },
+        addEventListener() {}, navigator: {},
+        MSOwned: { ...O, createCloudStore: () => ({ ...f.store, importLocal: f.store.read }) },
+        GachaOwnedSync: require('../owned-sync.js'),
+        BroadcastChannel: class { constructor() { channel = this; } postMessage() {} }
+    });
+    vm.runInContext(fs.readFileSync(require.resolve('../owned-page.js'), 'utf8'), context);
+    let refreshes = 0;
+    const page = context.GachaOwnedPage.createOwnedPage({
+        getRecords: () => records, canUse: () => true, render() {},
+        refreshDraws() { refreshes++; records = [savedRecord('新名')]; }
+    });
+    page.open({ uid: '測試' });
+    await page.refresh();
+    await f.store.update((data) => {
+        const accountId = data.accounts[0].id;
+        return O.renameUnit(data, accountId, units(data)[0].id, {
+            name: '新名', cid: null, fromName: '新名', now: 20
+        });
+    });
+    channel.onmessage({ data: JSON.stringify(['default-app-id', '測試']) });
+    await page.refresh();
+    assert.equal(refreshes, 1);
+    assert.equal(page.pendingIds(records).size, 0);
+});
 
 test('載入備份只存抽卡紀錄，保留已連結和失去來源的持有角色', async () => {
     const f = fixture();

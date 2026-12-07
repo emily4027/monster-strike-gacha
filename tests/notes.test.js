@@ -3,7 +3,9 @@
 // 改動格式化規則時，這裡的範例要一起確認果實分配那邊還能正確解析。
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { getCleanNotes, parseCharacterList, formatCharacterString, countCharacters, rankCharacters, renameCharacters } = require('../notes.js');
+const {
+    getCleanNotes, parseCharacterList, formatCharacterString, countCharacters, rankCharacters, renameCharacters, renameOneCharacter
+} = require('../notes.js');
 
 const same = (inputs, expected) => {
     for (const s of inputs) assert.equal(formatCharacterString(s), expected, JSON.stringify(s));
@@ -165,4 +167,20 @@ test('rankCharacters：總數等於 countCharacters 加總', () => {
 
 test('rankCharacters：同名編號與註記合併到同一個角色', () => {
     assert.deepEqual(rankCharacters([{ tag: 'collab', notes: '亞森-2(擊種)、亞森*2' }]), [{ name: '亞森', count: 3 }]);
+});
+test('抽卡紀錄只改其中一隻，保留抽數並合併已有的新名', () => {
+    assert.equal(renameOneCharacter('舊名*3', '', '舊名', '新名'), '舊名*2、新名');
+    assert.equal(renameOneCharacter('10抽 舊名、尼奧', '', '舊名', '新名'), '10抽 新名、尼奧');
+    assert.equal(renameOneCharacter('舊名*3、新名', '', '舊名', '新名'), '舊名*2、新名*2');
+    assert.equal(renameOneCharacter('？？抽 舊拼法*2、新拼法', '', '舊名', '新名',
+        (name) => ({ 舊拼法: '舊名', 新拼法: '新名' })[name] ?? name), '？？抽 舊拼法、新拼法*2');
+});
+
+test('抽卡紀錄拒絕無來源、寶珠、無法記為一隻的名稱與不安全隻數', () => {
+    assert.throws(() => renameOneCharacter('其他', '', '舊名', '新名'), /找不到來源/);
+    assert.throws(() => renameOneCharacter('舊名', 'orb', '舊名', '新名'), /找不到來源/);
+    assert.throws(() => renameOneCharacter('舊名', '', '新名、別名', '新名'), /找不到來源/);
+    assert.throws(() => renameOneCharacter('舊名', '', '舊名', '兩個 角色'), /單一抽卡角色/);
+    assert.throws(() => renameOneCharacter('舊名', '', '舊名', '保底'), /單一抽卡角色/);
+    assert.throws(() => renameOneCharacter('舊名、新名*9007199254740991', '', '舊名', '新名'), /數量超出範圍/);
 });

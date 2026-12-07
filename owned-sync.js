@@ -2,9 +2,8 @@
 (function (root) {
     'use strict';
 
-    const { getCleanNotes, parseCharacterList } = typeof module !== 'undefined' && module.exports
+    const { getCleanNotes, parseCharacterList, NOT_CHARACTER } = typeof module !== 'undefined' && module.exports
         ? require('./notes.js') : root.GachaNotes;
-    const NOT_CHARACTER = /^(?:\d+\s*[抽顆連石]?|[NnＮｎ]連|[?？]+(?:\s*抽|[.…‥。]*)|保底|石|無|沒有|没有|-|－)$/;
     const identity = (name) => name;
 
     function counts(record, renameName) {
@@ -16,6 +15,21 @@
             result.set(canonical, (result.get(canonical) || 0) + count);
         }
         return result;
+    }
+
+    function detectRename(before, after, renameName = identity) {
+        if (!before || !after || String(before.id) !== String(after.id)) return null;
+        const previous = counts(before, renameName);
+        const current = counts(after, renameName);
+        const removed = [...previous].filter(([name, count]) => count > (current.get(name) || 0));
+        const added = [...current].filter(([name, count]) => count > (previous.get(name) || 0));
+        if (removed.length !== 1 || added.length !== 1) return null;
+        const [[oldName, beforeCount]] = removed;
+        const [[newName, afterCount]] = added;
+        const remaining = current.get(oldName) || 0;
+        const count = beforeCount - remaining;
+        return Number.isSafeInteger(count) && count === afterCount - (previous.get(newName) || 0)
+            ? { rid: String(after.id), oldName, newName, count, remaining } : null;
     }
 
     function sourceIndex(data, renameName) {
@@ -75,6 +89,9 @@
         return true;
     }
 
+    const orderSources = (rows) => [...rows].sort((a, b) => a.unit.state.localeCompare(b.unit.state)
+        || a.unit.from.k - b.unit.from.k || a.unit.id.localeCompare(b.unit.id));
+
     function stateChanges(index, previous, current) {
         const trash = [];
         const restore = [];
@@ -86,8 +103,7 @@
                 const after = current.get(rid)?.get(name) || 0;
                 if (before === after) continue;
                 // 優先保留仍持有的角色，再按來源序號排列，避免改名後序號碰撞。
-                const ordered = [...seen].sort((a, b) => a.unit.state.localeCompare(b.unit.state)
-                    || a.unit.from.k - b.unit.from.k || a.unit.id.localeCompare(b.unit.id));
+                const ordered = orderSources(seen);
                 if (after < before) {
                     trash.push(...ordered.slice(after, before).filter(({ unit }) => unit.state === 'owned' && canTrashUnit(unit)));
                 } else {
@@ -108,12 +124,14 @@
             + '\n持有帳號 ' + accounts.join('、');
     }
 
-    function createOwnedSync({ owned, chooseAccount, confirmTrash, lookupCid, newId, now = Date.now, renameName = identity }) {
+    function createOwnedSync({
+        owned, chooseAccount, confirmTrash, confirmRename, lookupCid, newId, now = Date.now, renameName = identity
+    }) {
         const skipped = new Set();
         const byRecord = (records) => new Map(records.map((record) => [String(record.id), counts(record, renameName)]));
 
         async function apply(store, {
-            before = [], after = [], accountChange, add = true, manual = false,
+            before = [], after = [], accountChange, add = true, manual = false, editedRecordId,
             checkActive = () => {}, onSaved = () => {}, prepareLookup = () => {}, onAccountMove = () => {}
         }) {
             await prepareLookup();
@@ -124,6 +142,34 @@
 
             const previous = byRecord(before);
             const current = byRecord(after);
+            const candidate = confirmRename && editedRecordId !== undefined && detectRename(
+                before.find(({ id }) => id === editedRecordId), after.find(({ id }) => id === editedRecordId), renameName);
+            if (candidate && await confirmRename(candidate)) {
+                checkActive();
+                const { rid, oldName, newName, count, remaining } = candidate;
+                const cid = lookupCid(newName);
+                data = await store.update((latest) => {
+                    checkActive();
+                    const names = sourceIndex(latest, renameName).get(rid);
+                    const source = orderSources(names?.get(oldName) || []);
+                    // 舊名仍有抽到時，保留對應前幾隻，只改這次減少的角色。
+                    const moved = remaining ? source.slice(remaining, remaining + count) : source;
+                    let k = (names?.get(newName) || []).reduce((max, { unit }) => Math.max(max, unit.from.k), 0);
+                    if (!Number.isSafeInteger(k + moved.length)) throw new Error('抽卡來源序號超出範圍。');
+                    const stamp = now();
+                    for (const { accountId, unit } of moved) {
+                        latest = owned.renameUnit(latest, accountId, unit.id, {
+                            name: newName, cid, fromName: newName, fromK: ++k, now: stamp
+                        });
+                    }
+                    return latest;
+                });
+                // 這兩個名稱已依改名處理，略過垃圾桶、還原及新增。
+                previous.set(rid, new Map(current.get(rid)));
+                checkActive();
+                onSaved(data, true);
+            }
+            checkActive();
             const index = sourceIndex(data, renameName);
             const { trash, restore } = stateChanges(index, previous, current);
             let rename;
@@ -240,7 +286,7 @@
         if (saved !== null) return syncRecords(saved);
     }
 
-    const api = { createOwnedSync, pendingRecords, saveThenSync };
+    const api = { createOwnedSync, detectRename, pendingRecords, saveThenSync };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     else root.GachaOwnedSync = api;
 })(this);

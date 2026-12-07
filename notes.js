@@ -6,6 +6,10 @@
 (function (root) {
     'use strict';
 
+    const DRAW_PREFIX = /^(?:\d+|\?\?|？？)\s*抽\s*/;
+    const NOT_CHARACTER = /^(?:\d+\s*[抽顆連石]?|[NnＮｎ]連|[?？]+(?:\s*抽|[.…‥。]*)|保底|石|無|沒有|没有|-|－)$/;
+    const identity = (name) => name;
+
     function getCleanNotes(notes) {
         if (typeof notes !== 'string' || !notes) return '';
         return notes.replace(/^(\d+)\s*抽\s*/, '').replace(/^(\?\?|？？)\s*抽\s*/, '').trim();
@@ -96,6 +100,32 @@
             .map((item) => (item.count > 1 ? item.name + '*' + item.count : item.name)).join('、');
     }
 
+    // 改寫同一筆紀錄的一隻角色，保留舊版紀錄開頭的抽數。
+    function renameOneCharacter(notes, tag, oldName, newName, renameName = identity) {
+        const list = parseCharacterList(getCleanNotes(notes), tag);
+        const source = renameName(oldName);
+        const old = list.find(({ name }) => name === oldName) || list.find(({ name }) => renameName(name) === source);
+        if (tag === 'orb' || !old || NOT_CHARACTER.test(old.name)) throw new Error('抽卡紀錄找不到來源角色。');
+        if (oldName === newName) return notes;
+        const [parsed] = parseCharacterList(newName, '');
+        if (parsed?.name !== newName || parsed.count !== 1 || NOT_CHARACTER.test(newName)
+            || getCleanNotes(newName) !== newName) {
+            throw new Error('新名稱無法存成單一抽卡角色。');
+        }
+        const destination = renameName(newName);
+        const target = list.find(({ name }) => name === newName)
+            || (destination !== source ? list.find(({ name }) => renameName(name) === destination) : null);
+        if (list.some(({ count }) => !Number.isSafeInteger(count)) || target?.count === Number.MAX_SAFE_INTEGER) {
+            throw new Error('抽卡紀錄的角色數量超出範圍。');
+        }
+        if (target) target.count++;
+        else list.splice(list.indexOf(old) + 1, 0, { name: newName, count: 1 });
+        old.count--;
+        const prefix = notes.match(DRAW_PREFIX)?.[0] || '';
+        return prefix + list.filter(({ count }) => count > 0)
+            .map(({ name, count }) => count > 1 ? `${name}*${count}` : name).join('、');
+    }
+
     // 獲得角色的隻數：用存檔時的格式 (角色*數量，以頓號分隔) 計算；
     // 「3抽」「11顆」、純數字、「無」不算角色
     function countCharacters(notes) {
@@ -154,7 +184,10 @@
         return formatCharacterString(list.map((c) => (c.count > 1 ? `${c.name}*${c.count}` : c.name)).join('、'), tag);
     }
 
-    const api = { getCleanNotes, parseCharacterList, formatCharacterString, countCharacters, rankCharacters, renameCharacters };
+    const api = {
+        getCleanNotes, parseCharacterList, formatCharacterString, countCharacters, rankCharacters,
+        renameCharacters, renameOneCharacter, NOT_CHARACTER
+    };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     else root.GachaNotes = api;
 })(this);

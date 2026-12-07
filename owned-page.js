@@ -2,11 +2,12 @@
 (function (root) {
     'use strict';
 
-    function createOwnedPage({ getRecords, canUse, render, notify, downloadJson, lookupCid, prepareLookup, renameName }) {
+    function createOwnedPage({ getRecords, refreshDraws, canUse, render, notify, downloadJson, lookupCid, prepareLookup, renameName }) {
         const O = root.MSOwned;
         const syncApi = root.GachaOwnedSync;
         const button = document.getElementById('owned-add-pending');
         const dialog = document.getElementById('owned-account-dialog');
+        const renameDialog = document.getElementById('owned-rename-dialog');
         if (!button || !dialog) return null;
         const notice = document.getElementById('owned-notice');
         const select = document.getElementById('owned-account-select');
@@ -21,6 +22,7 @@
         const channel = O && typeof root.BroadcastChannel === 'function' ? new root.BroadcastChannel(O.LOCAL_KEY) : null;
         let active;
         let data = null;
+        const savingEdits = new Map();
 
         function showNotice(message = '') {
             notice.textContent = message;
@@ -44,8 +46,19 @@
             });
         }
 
+        function confirmRename({ oldName, newName, count }) {
+            document.getElementById('owned-rename-message').textContent =
+                '這筆紀錄少了 ' + count + ' 隻「' + oldName + '」，多了 ' + count + ' 隻「' + newName + '」。';
+            document.getElementById('owned-rename-apply').textContent = '改名：持有清單那 ' + count + ' 隻跟著改名';
+            return new Promise((resolve) => {
+                renameDialog.returnValue = '';
+                renameDialog.showModal();
+                renameDialog.addEventListener('close', () => resolve(renameDialog.returnValue === 'apply'), { once: true });
+            });
+        }
+
         const sync = syncApi?.createOwnedSync({
-            owned: O, chooseAccount, lookupCid, renameName,
+            owned: O, chooseAccount, lookupCid, renameName, confirmRename,
             confirmTrash: (message) => root.confirm(message),
             newId: (prefix) => O.makeId(prefix, root.crypto.randomUUID())
         });
@@ -142,6 +155,8 @@
             if (active && active.uid === uid) return;
             const key = JSON.stringify([root.envAppId || 'default-app-id', uid]);
             if (dialog.open) dialog.close();
+            if (renameDialog?.open) renameDialog.close();
+            savingEdits.clear();
             data = null;
             active = { uid, key, queue: Promise.resolve(), ready: false };
             active.store = uid ? O && cloudStore(active) : localStore;
@@ -153,14 +168,23 @@
         function apply(change) {
             showNotice();
             return enqueue(async (context, setData, checkActive) => {
+                const changes = change();
+                const edited = changes.after.find(({ id }) => id === changes.editedRecordId);
                 await sync.apply(context.store, {
-                    ...change(), checkActive, prepareLookup,
+                    ...changes, prepareLookup,
+                    checkActive() {
+                        checkActive();
+                        if (edited && !getRecords().some(({ id, notes, tag }) =>
+                            id === edited.id && notes === edited.notes && tag === edited.tag)) {
+                            throw new Error('這筆抽卡紀錄已再次變更，請重新確認紀錄與持有清單。');
+                        }
+                    },
                     onSaved(loaded, changed) {
                         setData(loaded);
                         if (context.uid && changed) channel?.postMessage(context.key);
                     }
                 });
-            }, '持有清單更新失敗，可用「一次加入」補登角色。', true);
+            }, '持有清單更新失敗，請確認抽卡紀錄與持有角色。', true);
         }
 
         function commit(saveRecords, change) {
@@ -171,7 +195,14 @@
             }
             return syncApi.saveThenSync(saveRecords, (saved) => {
                 const changes = change(saved);
-                return apply(() => changes);
+                const { editedRecordId } = changes;
+                if (editedRecordId === undefined) return apply(() => changes);
+                savingEdits.set(editedRecordId, changes);
+                return apply(() => changes).finally(() => {
+                    if (savingEdits.get(editedRecordId) !== changes) return;
+                    savingEdits.delete(editedRecordId);
+                    render();
+                });
             });
         }
 
@@ -188,13 +219,27 @@
         });
         root.addEventListener('focus', refresh);
         if (channel) channel.onmessage = (event) => {
-            if (active.uid && event.data === active.key) refresh();
+            if (!active?.uid || event.data !== active.key) return;
+            enqueue(async (context, setData, checkActive) => {
+                const loaded = await context.store.read();
+                checkActive();
+                if (data && canUse()) {
+                    const records = getRecords();
+                    const alreadyPending = new Set(syncApi.pendingRecords(records, data, renameName));
+                    // 果實分配可能剛在同一筆交易改了雲端抽卡紀錄和角色來源。
+                    if (syncApi.pendingRecords(records, loaded, renameName).some((record) => !alreadyPending.has(record))) {
+                        await refreshDraws();
+                    }
+                }
+                setData(loaded);
+            }, '無法讀取持有清單。');
         };
 
         return {
             open, commit, refresh,
             pendingIds(records) {
-                const pending = canUse() && syncApi ? syncApi.pendingRecords(records, data || { units: {} }, renameName) : [];
+                const pending = canUse() && syncApi
+                    ? syncApi.pendingRecords(records.filter(({ id }) => !savingEdits.has(id)), data || { units: {} }, renameName) : [];
                 button.hidden = pending.length === 0;
                 return new Set(data ? pending.map(({ id }) => id) : []);
             }

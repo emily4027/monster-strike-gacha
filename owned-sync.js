@@ -17,6 +17,19 @@
         return result;
     }
 
+    function changedSpelling(from, to, canonical, renameName) {
+        let spelling = canonical;
+        let largest = 0;
+        for (const [name, count] of to) {
+            const delta = count - (from.get(name) || 0);
+            if (delta > largest && renameName(name) === canonical) {
+                spelling = name;
+                largest = delta;
+            }
+        }
+        return spelling;
+    }
+
     function detectRename(before, after, renameName = identity) {
         if (!before || !after || String(before.id) !== String(after.id)) return null;
         const previous = counts(before, renameName);
@@ -28,8 +41,14 @@
         const [[newName, afterCount]] = added;
         const remaining = current.get(oldName) || 0;
         const count = beforeCount - remaining;
-        return Number.isSafeInteger(count) && count === afterCount - (previous.get(newName) || 0)
-            ? { rid: String(after.id), oldName, newName, count, remaining } : null;
+        if (!Number.isSafeInteger(count) || count !== afterCount - (previous.get(newName) || 0)) return null;
+        const rawBefore = counts(before, identity);
+        const rawAfter = counts(after, identity);
+        return {
+            rid: String(after.id), oldName, newName, count, remaining,
+            oldText: changedSpelling(rawAfter, rawBefore, oldName, renameName),
+            newText: changedSpelling(rawBefore, rawAfter, newName, renameName)
+        };
     }
 
     function sourceIndex(data, renameName) {
@@ -132,7 +151,8 @@
 
         async function apply(store, {
             before = [], after = [], accountChange, add = true, manual = false, editedRecordId,
-            checkActive = () => {}, onSaved = () => {}, prepareLookup = () => {}, onAccountMove = () => {}
+            checkActive = () => {}, checkRename = () => {}, onRenameCancelled = () => {},
+            onSaved = () => {}, prepareLookup = () => {}, onAccountMove = () => {}
         }) {
             await prepareLookup();
             checkActive();
@@ -142,24 +162,32 @@
 
             const previous = byRecord(before);
             const current = byRecord(after);
+            let index = sourceIndex(data, renameName);
             const candidate = confirmRename && editedRecordId !== undefined && detectRename(
                 before.find(({ id }) => id === editedRecordId), after.find(({ id }) => id === editedRecordId), renameName);
-            if (candidate && await confirmRename(candidate)) {
-                checkActive();
-                const { rid, oldName, newName, count, remaining } = candidate;
+            const renameChoice = candidate && index.get(candidate.rid)?.has(candidate.oldName)
+                ? await confirmRename(candidate) : false;
+            checkActive();
+            if (renameChoice === null) {
+                onRenameCancelled();
+                return data;
+            }
+            if (renameChoice) {
+                const { rid, oldName, newName, newText, count, remaining } = candidate;
                 const cid = lookupCid(newName);
                 data = await store.update((latest) => {
                     checkActive();
+                    checkRename();
                     const names = sourceIndex(latest, renameName).get(rid);
                     const source = orderSources(names?.get(oldName) || []);
                     // 舊名仍有抽到時，保留對應前幾隻，只改這次減少的角色。
-                    const moved = remaining ? source.slice(remaining, remaining + count) : source;
+                    const moved = source.slice(remaining, remaining + count);
                     let k = (names?.get(newName) || []).reduce((max, { unit }) => Math.max(max, unit.from.k), 0);
                     if (!Number.isSafeInteger(k + moved.length)) throw new Error('抽卡來源序號超出範圍。');
                     const stamp = now();
                     for (const { accountId, unit } of moved) {
                         latest = owned.renameUnit(latest, accountId, unit.id, {
-                            name: newName, cid, fromName: newName, fromK: ++k, now: stamp
+                            name: newText, cid, fromName: newText, fromK: ++k, now: stamp
                         });
                     }
                     return latest;
@@ -167,10 +195,9 @@
                 // 這兩個名稱已依改名處理，略過垃圾桶、還原及新增。
                 previous.set(rid, new Map(current.get(rid)));
                 checkActive();
+                index = sourceIndex(data, renameName);
                 onSaved(data, true);
             }
-            checkActive();
-            const index = sourceIndex(data, renameName);
             const { trash, restore } = stateChanges(index, previous, current);
             let rename;
             let mapNewAccount = false;

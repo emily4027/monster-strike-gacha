@@ -46,14 +46,17 @@
             });
         }
 
-        function confirmRename({ oldName, newName, count }) {
+        function confirmRename({ oldText, newText, count }) {
             document.getElementById('owned-rename-message').textContent =
-                '這筆紀錄少了 ' + count + ' 隻「' + oldName + '」，多了 ' + count + ' 隻「' + newName + '」。';
+                '這筆紀錄少了 ' + count + ' 隻「' + oldText + '」，多了 ' + count + ' 隻「' + newText + '」。';
             document.getElementById('owned-rename-apply').textContent = '改名：持有清單那 ' + count + ' 隻跟著改名';
             return new Promise((resolve) => {
                 renameDialog.returnValue = '';
                 renameDialog.showModal();
-                renameDialog.addEventListener('close', () => resolve(renameDialog.returnValue === 'apply'), { once: true });
+                renameDialog.addEventListener('close', () => {
+                    const choice = renameDialog.returnValue;
+                    resolve(choice === 'different' ? false : choice === 'apply' ? true : null);
+                }, { once: true });
             });
         }
 
@@ -171,13 +174,15 @@
                 const changes = change();
                 const edited = changes.after.find(({ id }) => id === changes.editedRecordId);
                 await sync.apply(context.store, {
-                    ...changes, prepareLookup,
-                    checkActive() {
-                        checkActive();
+                    ...changes, prepareLookup, checkActive,
+                    checkRename() {
                         if (edited && !getRecords().some(({ id, notes, tag }) =>
                             id === edited.id && notes === edited.notes && tag === edited.tag)) {
                             throw new Error('這筆抽卡紀錄已再次變更，請重新確認紀錄與持有清單。');
                         }
+                    },
+                    onRenameCancelled() {
+                        showNotice('抽卡紀錄已儲存，這次持有清單同步已取消，可稍後再處理。');
                     },
                     onSaved(loaded, changed) {
                         setData(loaded);

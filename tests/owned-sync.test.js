@@ -10,7 +10,7 @@ const units = (data) => Object.values(data.units).flat();
 test('改名偵測先套名稱修正，只接受同筆紀錄一增一減且隻數相同', () => {
     const fix = (name) => name === '錯名' ? '舊名' : name;
     assert.deepEqual(detectRename(record('舊名、錯名、亞森'), record('亞森*3'), fix), {
-        rid: '42', oldName: '舊名', newName: '亞森', count: 2, remaining: 0
+        rid: '42', oldName: '舊名', newName: '亞森', count: 2, remaining: 0, oldText: '舊名', newText: '亞森'
     });
     assert.equal(detectRename(record('錯名'), record('舊名'), fix), null);
     assert.equal(detectRename(record('舊名*2'), record('亞森')), null);
@@ -108,7 +108,7 @@ test('同意同步改名會接續新來源序號，保留其他帳號的角色�
     const change = { before: [record('舊名*2、亞森')], after: [record('亞森*3')], editedRecordId: 42 };
     await f.sync.apply(f.store, change);
     const result = f.store.read();
-    await f.sync.apply(f.store, change);
+    await f.sync.apply(f.store, { ...change, before: change.after });
     assert.deepEqual(f.store.read(), result);
     assert.deepEqual(units(result).map(({ id, name, cid, state, tags, from }) => [id, name, cid, state, tags, from.k]), [
         ['u_old1', '亞森', 'c0012', 'owned', [], 9],
@@ -138,6 +138,44 @@ test('部分改名只改減少的角色，選擇不同角色時沿用垃圾桶�
         assert.equal(trashPrompts, accepted ? 0 : 1);
         assert.deepEqual(pendingRecords(after, f.store.read()), []);
     }
+});
+
+test('舊名全數改名時，只改紀錄對應的兩隻，保留額外的垃圾桶角色', async () => {
+    const f = fixture({ confirmRename: () => true });
+    await f.sync.apply(f.store, { after: [record('舊名*3')] });
+    const accountId = f.store.read().accounts[0].id;
+    const first = units(f.store.read())[0];
+    await f.store.update((data) => O.trashUnit(data, accountId, first.id, 3));
+    const extra = units(f.store.read())[0];
+    await f.sync.apply(f.store, { before: [record('舊名*2')], after: [record('新名*2')], editedRecordId: 42 });
+    const result = units(f.store.read());
+    assert.equal(result.length, 3);
+    assert.deepEqual(result[0], extra);
+    assert.deepEqual(result.slice(1).map(({ name, state, from }) => [name, state, from.name, from.k]), [
+        ['新名', 'owned', '新名', 1], ['新名', 'owned', '新名', 2]
+    ]);
+});
+
+test('持有清單沒有同一筆紀錄的舊名角色時，不詢問改名並照常新增', async () => {
+    const f = fixture({ confirmRename: () => assert.fail('沒有對應角色不應詢問改名') });
+    await f.sync.apply(f.store, { after: [record('舊名', { id: 43 }), record('別的角色')] });
+    await f.sync.apply(f.store, { before: [record('舊名')], after: [record('新名')], editedRecordId: 42 });
+    assert.deepEqual(units(f.store.read()).map(({ from }) => [from.rid, from.name]), [
+        ['43', '舊名'], ['42', '別的角色'], ['42', '新名']
+    ]);
+});
+
+test('已有同一修正名稱時接續來源序號，寫入這次增加的原名', async () => {
+    const fix = (name) => name === '新別名' ? '亞森' : name;
+    const f = fixture({ confirmRename: () => true, renameName: fix });
+    const before = [record('舊名、亞森*2')];
+    await f.sync.apply(f.store, { after: before });
+    const after = [record('亞森*2、新別名')];
+    await f.sync.apply(f.store, { before, after, editedRecordId: 42 });
+    const result = units(f.store.read()).find(({ name }) => name === '新別名');
+    assert.equal(result.cid, 'c0012');
+    assert.deepEqual(result.from, { rid: '42', name: '新別名', k: 3 });
+    assert.deepEqual(pendingRecords(after, f.store.read(), fix), []);
 });
 
 test('第一次選既有帳號，改名後更新對應且維持持有帳號名稱', async () => {
@@ -316,6 +354,7 @@ function pageFixture(initial, held, { file, fixes } = {}) {
     const elements = new Map();
     const storage = new Map([[O.LOCAL_KEY, JSON.stringify(held)]]);
     let dialogs = 0;
+    let sequence = 0;
     const document = {
         addEventListener(event, listener) { listener(); },
         querySelector: () => ({}),
@@ -339,7 +378,7 @@ function pageFixture(initial, held, { file, fixes } = {}) {
             write(list) { writes.push(JSON.parse(JSON.stringify(list))); return list; }
         }) },
         localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
-        navigator: {}, crypto: { randomUUID: () => 'new' },
+        navigator: {}, crypto: { randomUUID: () => 'new' + ++sequence },
         addEventListener() {}, setTimeout() {}, clearTimeout() {},
         confirm(message) { prompts.push(message); return true; },
         Option: function (label, value, defaultSelected, selected) { Object.assign(this, { label, value, selected }); },
@@ -416,6 +455,71 @@ test('送出單筆編輯會開改名對話框，確認後隱藏一次加入按�
     assert.deepEqual(units(page.held()).map(({ from }) => from.name), ['亞森', '亞森']);
     assert.deepEqual(Array.from(page.pending()), []);
     assert.equal(page.elements.get('owned-add-pending').hidden, true);
+});
+
+test('快速連續編輯同一筆會依序移入垃圾桶、還原並新增，保留原角色識別字', async () => {
+    const f = fixture();
+    const initial = [savedRecord('亞森*2')];
+    await f.sync.apply(f.store, { after: initial });
+    const held = f.store.read();
+    const page = pageFixture(initial, held);
+    await page.flush();
+    page.edit(42, '主帳', '亞森、尼奧*2');
+    page.edit(42, '主帳', '亞森*2、尼奧*2');
+    await page.flush();
+    assert.equal(page.dialogs, 0);
+    assert.equal(page.prompts.length, 1);
+    const result = units(page.held());
+    assert.deepEqual(result.slice(0, 2).map(({ updatedAt, ...unit }) => unit),
+        units(held).map(({ updatedAt, ...unit }) => unit));
+    assert.deepEqual(result.slice(2).map(({ name, state }) => [name, state]), [
+        ['尼奧', 'owned'], ['尼奧', 'owned']
+    ]);
+    assert.deepEqual(Array.from(page.pending()), []);
+});
+
+test('改名對話框顯示紀錄原名，取消按鈕或按跳脫鍵關閉都只保留已存紀錄', async () => {
+    const fs = require('node:fs');
+    const html = fs.readFileSync(require.resolve('../index.html'), 'utf8');
+    assert.match(html, /<button [^>]*value="cancel" autofocus>取消<\/button>/);
+    const pools = require('../../monster-strike-gacha-data/pools.js');
+    const fixes = pools.readNameFixes({ renames: [{ from: '舊別名', to: '舊名' }, { from: '新別名', to: '亞森' }] });
+    const f = fixture();
+    const initial = [savedRecord('舊別名')];
+    await f.sync.apply(f.store, { after: initial });
+    const held = f.store.read();
+    for (const choice of ['cancel', '']) {
+        const page = pageFixture(initial, held, { fixes });
+        await page.flush();
+        page.edit(42, '主帳', '新別名');
+        await new Promise(setImmediate);
+        assert.equal(page.dialogs, 1);
+        assert.match(page.elements.get('owned-rename-message').textContent, /「舊別名」.*「新別名」/);
+        page.closeDialog(choice, 'owned-rename-dialog');
+        await page.flush();
+        assert.equal(page.prompts.length, 0);
+        assert.equal(page.writes.at(-1)[0].notes, '新別名');
+        assert.deepEqual(page.held(), held);
+        assert.match(page.elements.get('owned-notice').textContent, /抽卡紀錄已儲存.*可稍後再處理/);
+    }
+});
+
+test('確認改名以前紀錄已再次編輯時，拒絕寫入過時的來源改名', async () => {
+    const f = fixture();
+    const initial = [savedRecord('舊名')];
+    await f.sync.apply(f.store, { after: initial });
+    const held = f.store.read();
+    const page = pageFixture(initial, held);
+    await page.flush();
+    page.edit(42, '主帳', '亞森');
+    await new Promise(setImmediate);
+    assert.equal(page.dialogs, 1);
+    page.edit(42, '主帳', '亞森*2');
+    page.closeDialog('apply', 'owned-rename-dialog');
+    await page.flush();
+    assert.match(page.elements.get('owned-notice').textContent, /抽卡紀錄已再次變更/);
+    assert.deepEqual(units(page.held())[0], units(held)[0]);
+    assert.equal(page.writes.at(-1)[0].notes, '亞森*2');
 });
 
 test('其他工具同步改名後，已開啟的雲端抽卡頁會重讀紀錄且沒有待加入角色', async () => {

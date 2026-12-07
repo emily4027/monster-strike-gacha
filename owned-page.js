@@ -173,6 +173,7 @@
             return enqueue(async (context, setData, checkActive) => {
                 const changes = change();
                 const edited = changes.after.find(({ id }) => id === changes.editedRecordId);
+                const original = changes.before?.find(({ id }) => id === changes.editedRecordId);
                 await sync.apply(context.store, {
                     ...changes, prepareLookup, checkActive,
                     checkRename() {
@@ -182,7 +183,7 @@
                         }
                     },
                     onRenameCancelled() {
-                        showNotice('抽卡紀錄已儲存，這次持有清單同步已取消，可稍後再處理。');
+                        showNotice(changes.cancelEdit(original, edited, showNotice));
                     },
                     onSaved(loaded, changed) {
                         setData(loaded);

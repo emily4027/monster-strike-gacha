@@ -125,16 +125,33 @@
 
     // 存檔交易內決定「要寫進雲端的紀錄」(script.js 與測試共用)：
     // 雲端版本和上次看到的一樣就直接寫快照；不一樣就三方合併 (base 為同步基準)
-    function resolveCloudWrite({ data, knownStamp, base, snapshot, sanitize }) {
+    function resolveCloudWrite({ data, knownStamp, base, snapshot, sanitize, rollbacks = [] }) {
         const current = cloudStampOf(data);
         let written = snapshot;
         let merge = null;
-        if (!sameStamp(current, knownStamp)) {
-            const remote = sanitize(data && Array.isArray(data.records) ? data.records : []);
-            merge = mergeRecords(base, snapshot, remote);
-            written = merge.records;
+        const changed = !sameStamp(current, knownStamp);
+        const remote = changed || rollbacks.length ? sanitize(data && Array.isArray(data.records) ? data.records : []) : [];
+        const restored = new Map();
+        const rollbackConflicts = [];
+        for (const { before, edited, cloudBefore } of rollbacks) {
+            const match = ({ id }) => id === before.id;
+            if (!sameRecord(snapshot.find(match), before)) continue;
+            const latest = remote.find(match);
+            const stillAtCloudBase = sameRecord(latest, cloudBefore) && sameRecord(base.find(match), cloudBefore);
+            // 只在雲端仍是原同步基準，或已寫入這次編輯時，才覆寫成還原內容。
+            const safe = sameRecord(latest, before) || sameRecord(latest, edited) || stillAtCloudBase;
+            restored.set(before.id, safe ? before : latest);
+            if (!safe) rollbackConflicts.push(before.id);
         }
-        return { written, merge, version: current.version + 1 };
+        const otherRecord = ({ id }) => !restored.has(id);
+        if (changed) {
+            merge = mergeRecords(base.filter(otherRecord), snapshot.filter(otherRecord), remote.filter(otherRecord));
+            written = merge.records;
+        } else if (restored.size) {
+            written = snapshot.filter(otherRecord);
+        }
+        if (restored.size) written = written.concat([...restored.values()].filter(Boolean));
+        return { written, merge, version: current.version + 1, rollbackConflicts };
     }
 
     // =====================================================

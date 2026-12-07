@@ -365,6 +365,39 @@ test('resolveCloudWrite：stamp 相同直接寫入，不同則三方合併', () 
     assert.deepEqual(idsOf(diff.written), [1, 2, 3]);
 });
 
+test('雲端取消改名可還原已上傳的編輯，也保留其他紀錄的修改', () => {
+    const before = rec(1, { notes: '舊名' });
+    const edited = { ...before, notes: '新名' };
+    const other = rec(2, { pulls: 20 });
+    const options = {
+        knownStamp: { version: 2, updatedAt: 500 },
+        base: [before, rec(2)], snapshot: [before, rec(2)], sanitize: clone,
+        rollbacks: [{ before, edited, cloudBefore: before }]
+    };
+    for (const latest of [before, edited]) {
+        const result = resolveCloudWrite({ ...options, data: { records: [latest, other], version: 3, lastUpdated: ts(600) } });
+        assert.ok(sameRecordSet(result.written, [before, other]));
+        assert.deepEqual(result.rollbackConflicts, []);
+        assert.equal(result.version, 4);
+    }
+});
+
+test('雲端取消改名遇到較新的抽數或刪除時，保留雲端版本並回報衝突', () => {
+    const cloudBefore = rec(1, { notes: '最初名稱' });
+    const before = { ...cloudBefore, notes: '舊名' };
+    const edited = { ...before, notes: '新名' };
+    const options = {
+        knownStamp: { version: 2, updatedAt: 500 },
+        base: [edited], snapshot: [before], sanitize: clone,
+        rollbacks: [{ before, edited, cloudBefore }]
+    };
+    for (const latest of [[{ ...edited, pulls: 25 }], []]) {
+        const result = resolveCloudWrite({ ...options, data: { records: latest, version: 3, lastUpdated: ts(600) } });
+        assert.deepEqual(result.written, latest);
+        assert.deepEqual(result.rollbackConflicts, [before.id]);
+    }
+});
+
 test('升級：舊版兩分頁留下「已同步但紀錄比 base 舊」時，載入不可當成刪除', () => {
     const r = (id) => ({ id, date: '2026-11-01', event: 'E', account: 'A' + id, pulls: 1, notes: '', tag: '' });
     const values = new Map(Object.entries({

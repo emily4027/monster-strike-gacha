@@ -345,14 +345,15 @@ test('刪光確認最多列五隻角色及總數，並列持有帳號名稱', as
 });
 
 
-function pageFixture(initial, held, { file, fixes } = {}) {
+function pageFixture(initial, held, { file, fixes, signedIn = false } = {}) {
     const fs = require('node:fs');
     const vm = require('node:vm');
     const pools = require('../../monster-strike-gacha-data/pools.js');
     const writes = [];
     const prompts = [];
     const elements = new Map();
-    const storage = new Map([[O.LOCAL_KEY, JSON.stringify(held)]]);
+    const storage = new Map([[O.LOCAL_KEY, JSON.stringify(held)], ['gachaRecords', JSON.stringify(initial)]]);
+    let cloudData = { records: initial, version: 1 };
     let dialogs = 0;
     let sequence = 0;
     const document = {
@@ -373,11 +374,22 @@ function pageFixture(initial, held, { file, fixes } = {}) {
         document, MSOwned: O, CharacterPools: pools,
         GachaOwnedSync: require('../owned-sync.js'), GachaNotes: require('../notes.js'),
         GachaStorage: require('../storage.js'),
-        GachaSync: { createTabState: () => ({
-            attached: () => true, getOwner: () => null,
-            write(list) { writes.push(JSON.parse(JSON.stringify(list))); return list; }
-        }) },
-        localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
+        GachaSync: require('../sync.js'),
+        localStorage: {
+            getItem: (key) => storage.get(key) ?? null,
+            setItem(key, value) {
+                storage.set(key, value);
+                if (key === 'gachaRecords') writes.push(JSON.parse(value));
+            },
+            removeItem: (key) => storage.delete(key)
+        },
+        doc() { return {}; },
+        async runTransaction(_db, work) {
+            return work({
+                async get() { return { exists: () => true, data: () => cloudData }; },
+                set(_ref, value) { cloudData = JSON.parse(JSON.stringify(value)); }
+            });
+        },
         navigator: {}, crypto: { randomUUID: () => 'new' + ++sequence },
         addEventListener() {}, setTimeout() {}, clearTimeout() {},
         confirm(message) { prompts.push(message); return true; },
@@ -385,8 +397,12 @@ function pageFixture(initial, held, { file, fixes } = {}) {
         FileReader: class {
             readAsText() { this.onload({ target: { result: JSON.stringify(file) } }); }
         },
-        initial: JSON.stringify(initial), fixes
+        initial: JSON.stringify(initial), fixes, signedIn
     });
+    if (signedIn) {
+        const store = O.createLocalStore({ storage: context.localStorage });
+        context.MSOwned = { ...O, createCloudStore: () => ({ ...store, importLocal: store.read }) };
+    }
     context.window = context;
     vm.runInContext(fs.readFileSync(require.resolve('../owned-page.js'), 'utf8'), context);
     const script = fs.readFileSync(require.resolve('../script.js'), 'utf8');
@@ -395,15 +411,22 @@ function pageFixture(initial, held, { file, fixes } = {}) {
     assert.match(script, boot);
     vm.runInContext(script.replace(boot, `
         records = JSON.parse(window.initial);
+        tabState.open();
         characterNameFixes = window.fixes;
         renderAll = () => {};
         resetFormState = () => {};
         updateCloudStatus = () => {};
-        ownedPage.open(null);
+        if (window.signedIn) {
+            currentUser = { uid: '測試' };
+            isCloudMode = true;
+            tabState.replaceForCloud(currentUser.uid, records, records, { version: 1, updatedAt: null }, false);
+        }
+        ownedPage.open(currentUser);
         bindDataEvents();
         window.controls = {
             flush: () => ownedPage.refresh(),
             pending: () => [...ownedPage.pendingIds(records)],
+            upload: saveToCloud,
             edit(id, name, notes) {
                 const record = records.find((row) => row.id === id);
                 globalEditMode = editMode = isAddingNewAccount = true;
@@ -423,6 +446,9 @@ function pageFixture(initial, held, { file, fixes } = {}) {
     return {
         ...context.controls, writes, prompts, elements, get dialogs() { return dialogs; },
         held: () => JSON.parse(storage.get(O.LOCAL_KEY)),
+        cloud: () => cloudData,
+        setCloudRecords(list) { cloudData = { records: list, version: cloudData.version + 1 }; },
+        setOtherTabRecords(list) { storage.set('gachaRecords', JSON.stringify(list)); },
         importFile() { elements.get('import-file-input').change({ target: { files: [{ name: '備份.json' }] } }); },
         closeDialog(value, id = 'owned-account-dialog') {
             const dialog = elements.get(id);
@@ -478,7 +504,7 @@ test('快速連續編輯同一筆會依序移入垃圾桶、還原並新增，�
     assert.deepEqual(Array.from(page.pending()), []);
 });
 
-test('改名對話框顯示紀錄原名，取消按鈕或按跳脫鍵關閉都只保留已存紀錄', async () => {
+test('改名對話框顯示紀錄原名，取消或關閉會還原整筆紀錄且不待補加入', async () => {
     const fs = require('node:fs');
     const html = fs.readFileSync(require.resolve('../index.html'), 'utf8');
     assert.match(html, /<button [^>]*value="cancel" autofocus>取消<\/button>/);
@@ -491,17 +517,82 @@ test('改名對話框顯示紀錄原名，取消按鈕或按跳脫鍵關閉都�
     for (const choice of ['cancel', '']) {
         const page = pageFixture(initial, held, { fixes });
         await page.flush();
-        page.edit(42, '主帳', '新別名');
+        page.edit(42, '新帳', '新別名');
         await new Promise(setImmediate);
         assert.equal(page.dialogs, 1);
+        assert.deepEqual(page.writes.at(-1), [{ ...initial[0], account: '新帳', notes: '新別名' }]);
         assert.match(page.elements.get('owned-rename-message').textContent, /「舊別名」.*「新別名」/);
         page.closeDialog(choice, 'owned-rename-dialog');
         await page.flush();
         assert.equal(page.prompts.length, 0);
-        assert.equal(page.writes.at(-1)[0].notes, '新別名');
+        assert.deepEqual(page.writes.at(-1), initial);
         assert.deepEqual(page.held(), held);
-        assert.match(page.elements.get('owned-notice').textContent, /抽卡紀錄已儲存.*可稍後再處理/);
+        assert.deepEqual(Array.from(page.pending()), []);
+        assert.equal(page.elements.get('owned-add-pending').hidden, true);
+        assert.equal(page.elements.get('owned-notice').textContent, '已取消，這筆紀錄維持原本內容');
     }
+});
+
+test('另一分頁只修改抽數時，取消也會保留較新的整筆紀錄並提示手動確認', async () => {
+    const f = fixture();
+    const initial = [savedRecord('舊名')];
+    await f.sync.apply(f.store, { after: initial });
+    const held = f.store.read();
+    const page = pageFixture(initial, held);
+    await page.flush();
+    page.edit(42, '主帳', '亞森');
+    await new Promise(setImmediate);
+    const updated = [{ ...page.writes.at(-1)[0], pulls: 20 }];
+    page.setOtherTabRecords(updated);
+    page.closeDialog('cancel', 'owned-rename-dialog');
+    await page.flush();
+    assert.equal(page.writes.length, 1);
+    assert.deepEqual(page.held(), held);
+    assert.equal(page.prompts.length, 0);
+    assert.match(page.elements.get('owned-notice').textContent, /已再次變更.*手動確認/);
+});
+
+test('已登入且新名已上傳時，取消會沿用雲端交易寫回原紀錄並提高版本', async () => {
+    const f = fixture();
+    const initial = [savedRecord('舊名')];
+    await f.sync.apply(f.store, { after: initial });
+    const held = f.store.read();
+    const page = pageFixture(initial, held, { signedIn: true });
+    await page.flush();
+    page.edit(42, '主帳', '亞森');
+    await new Promise(setImmediate);
+    await page.upload();
+    assert.equal(page.cloud().version, 2);
+    assert.equal(page.cloud().records[0].notes, '亞森');
+
+    page.closeDialog('', 'owned-rename-dialog');
+    await page.flush();
+    await page.upload();
+    assert.equal(page.cloud().version, 3);
+    assert.deepEqual(page.cloud().records, initial);
+    assert.deepEqual(page.held(), held);
+    assert.deepEqual(Array.from(page.pending()), []);
+    assert.equal(page.prompts.length, 0);
+});
+
+test('取消寫回雲端前若另一裝置已修改同筆紀錄，保留新版並更新提示', async () => {
+    const f = fixture();
+    const initial = [savedRecord('舊名')];
+    await f.sync.apply(f.store, { after: initial });
+    const held = f.store.read();
+    const page = pageFixture(initial, held, { signedIn: true });
+    await page.flush();
+    page.edit(42, '主帳', '亞森');
+    await new Promise(setImmediate);
+    page.closeDialog('cancel', 'owned-rename-dialog');
+    await page.flush();
+    const latest = [{ ...initial[0], pulls: 20 }];
+    page.setCloudRecords(latest);
+    await page.upload();
+    assert.deepEqual(page.cloud().records, latest);
+    assert.deepEqual(page.writes.at(-1), latest);
+    assert.deepEqual(page.held(), held);
+    assert.match(page.elements.get('owned-notice').textContent, /已再次變更.*手動確認/);
 });
 
 test('確認改名以前紀錄已再次編輯時，拒絕寫入過時的來源改名', async () => {

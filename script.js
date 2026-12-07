@@ -22,7 +22,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
 
     // 純函式放在 sync.js、notes.js (有自動化測試，見 tests/)
-    const { cloudStampOf, sameRecordSet, resolveCloudLoad, newDuplicateSlots, duplicateSlotsText, resolveCloudWrite, createTabState } = window.GachaSync;
+    const { cloudStampOf, sameRecord, sameRecordSet, resolveCloudLoad, newDuplicateSlots, duplicateSlotsText, resolveCloudWrite, createTabState } = window.GachaSync;
     const { getCleanNotes, parseCharacterList, formatCharacterString, countCharacters, rankCharacters, renameCharacters } = window.GachaNotes;
     const { createStore, storagePrefix, syncStampPrefix } = window.GachaStorage;
     const { createNameDisplay } = window.GachaDisplay || {};   // display.js 沒載入時 (舊快取) 不換名
@@ -141,6 +141,8 @@ document.addEventListener('DOMContentLoaded', () => {
     let isAdmin = false;
     let saveTimeout = null;
     let hasPendingCloudSave = false;
+    const cancelledEdits = new Map();
+    const CANCEL_EDIT_CONFLICT = '這筆紀錄已再次變更，請手動確認抽卡紀錄與持有清單。';
     let userInitiatedLogout = false;   // 在這個分頁按登出鈕：登出完成後才顯示「已登出」提示
     let lastDirtyRetrySig = null;      // 雲端存檔後仍有差異時只補存一次，避免無限重試
     let toastTimer = null;
@@ -514,6 +516,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const localSnapshot = cloneRecords(records);
         const base = tabState.baseFor(uid) || [];
         const knownStamp = tabState.getStamp();
+        const rollbacks = [...cancelledEdits.values()].filter((edit) => edit.uid === uid);
         try {
             if (!window.runTransaction) throw new Error('Firebase SDK functions missing');
             const ref = getCloudDocRef();
@@ -522,13 +525,16 @@ document.addEventListener('DOMContentLoaded', () => {
                 const snap = await tx.get(ref);
                 const data = snap.exists() ? snap.data() : null;
                 const resolved = resolveCloudWrite({
-                    data, knownStamp, base, snapshot: localSnapshot,
+                    data, knownStamp, base, snapshot: localSnapshot, rollbacks,
                     sanitize: (list) => sanitizeRecords(list).records
                 });
                 tx.set(ref, { records: resolved.written, version: resolved.version, lastUpdated: new Date(stamp) }, { merge: true });
                 return resolved;
             });
             if (!currentUser || currentUser.uid !== uid) return;   // 存檔期間已登出或換帳號
+            for (const edit of rollbacks) {
+                if (cancelledEdits.get(edit.before.id) === edit) cancelledEdits.delete(edit.before.id);
+            }
 
             // 套用結果，同時保留存檔期間使用者 (或其他分頁) 又做的修改
             const commit = tabState.commitCloudSave({
@@ -546,6 +552,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 showToast('雲端資料已被其他裝置更新，已自動合併兩邊的修改。' + (result.merge.conflicts > 0
                     ? `（${result.merge.conflicts} 筆兩邊都改過，採用這台的版本）`
                     : '') + duplicates, 'info', duplicates ? TOAST_LONG_MS : undefined);
+            }
+            if (result.rollbackConflicts.length) {
+                for (const edit of rollbacks) {
+                    if (result.rollbackConflicts.includes(edit.before.id)) edit.showNotice(CANCEL_EDIT_CONFLICT);
+                }
+                showToast(CANCEL_EDIT_CONFLICT, 'info', TOAST_LONG_MS);
             }
             if (commit.dirty) {
                 const sig = JSON.stringify(records);
@@ -586,6 +598,7 @@ document.addEventListener('DOMContentLoaded', () => {
     function clearLocalCopyOfCloudRecords(uid) {
         clearTimeout(saveTimeout);
         hasPendingCloudSave = false;
+        cancelledEdits.clear();
         sessionStorage.removeItem(OLD_DATA_CACHE_PREFIX + uid);
         records = tabState.pull(records).records;   // 先取得別的分頁寫在 localStorage 的修改
         // 會真的丟掉：localStorage 還屬於這個帳號 (即將清除)，或 localStorage 已不屬於這個分頁 / 已被清空 / 無法使用 (記憶體是唯一副本)
@@ -876,6 +889,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function saveWithOwnedChange(before, changedIds, accountChange, add = true, editedRecordId) {
         if (!ownedPage) return saveData();
+        const uid = currentUser?.uid;
+        const cloudBefore = uid && tabState.baseFor(uid)?.find(({ id }) => id === editedRecordId);
         return ownedPage.commit(saveData, (saved) => ({
             before,
             after: saved.filter(({ id }) => changedIds.has(id)).map((record) => ({ ...record })),
@@ -885,8 +900,26 @@ document.addEventListener('DOMContentLoaded', () => {
                 oldNameStillUsed: saved.some(({ account }) => account === accountChange.oldName),
                 targetExists: saved.some(({ id, account }) => id !== accountChange.id && account === accountChange.newName)
             },
+            cancelEdit: (original, edited, showNotice) => restoreCancelledEdit(original, edited, uid, cloudBefore, showNotice),
             onAccountMove: () => showToast('這筆紀錄的持有角色仍在原帳號', 'info', TOAST_LONG_MS)
         }));
+    }
+
+    function restoreCancelledEdit(before, edited, uid, cloudBefore, showNotice) {
+        pullFromOtherTabs();
+        const index = records.findIndex(({ id }) => id === edited.id);
+        if (!sameRecord(records[index], edited)) return CANCEL_EDIT_CONFLICT;
+
+        records[index] = { ...before };
+        if (uid) cancelledEdits.set(before.id, { uid, before, edited, cloudBefore, showNotice });
+        if (!saveData()) {
+            cancelledEdits.delete(before.id);
+            records = records.map((record) => record.id === before.id && sameRecord(record, before) ? edited : record);
+            renderAll();
+            return '還原紀錄時儲存失敗，請手動確認抽卡紀錄與持有清單。';
+        }
+        renderAll();
+        return '已取消，這筆紀錄維持原本內容';
     }
 
     function loadRecords() {

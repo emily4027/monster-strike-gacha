@@ -5,7 +5,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createNameDisplay } = require('../display.js');
-const { getCleanNotes, rankCharacters, formatCharacterString } = require('../notes.js');
+const { getCleanNotes, rankCharacters, formatCharacterString, recordedCharactersOf,
+    characterCounts, adjustCharacterCount } = require('../notes.js');
 const pools = require('../../monster-strike-gacha-data/pools.js');
 
 const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -56,6 +57,35 @@ test('pools.js 沒載入、舊版沒有函式、名冊沒讀到：和原本完�
     }
     assert.deepEqual(make('final', old).modes, []);
     assert.equal(make('final', null).readMode(() => 'final'), false);
+});
+
+const FORM = '夢世界的「掌握者」莫比烏斯';
+
+test('排行：本名、形態與帶註記的同名編號合計，使用名冊本名，常駐分開', () => {
+    const d = make();
+    const records = [{ notes: `${FORM}*2、莫比烏斯-2(同族)、一休` }, { notes: '莫比烏斯、聖德太子' }];
+    assert.deepEqual(rankCharacters(records, d.characterKey, d.characterBaseName), [
+        { name: '莫比烏斯', count: 4 }, { name: '一休', count: 1 }, { name: '聖德太子', count: 1 }
+    ]);
+});
+
+test('角色按鈕：曾記過的角色去重，徽章加總，點加減保留原有形態名稱', () => {
+    const d = make();
+    const notes = `${FORM}-2(擊種)*2、莫比烏斯、一休、聖德太子`;
+    const records = [{ event: '同一期', notes }, { event: '另一期', notes: '亞森' }];
+    assert.deepEqual(recordedCharactersOf(records, '同一期', pools.baseCharacterName, d.characterKey), [FORM, '一休', '聖德太子']);
+    assert.deepEqual([...characterCounts(notes, 'collab', d.characterKey)], [['cid:1', 3], ['一休', 1], ['聖德太子', 1]]);
+    assert.equal(adjustCharacterCount(`${FORM}-2(擊種)、一休`, '莫比烏斯', 1, 'collab', d.characterKey), `${FORM}-2(擊種)*2、一休`);
+    assert.equal(adjustCharacterCount(`${FORM}-2(擊種)、一休`, '莫比烏斯', -1, 'collab', d.characterKey), '一休');
+    assert.equal(adjustCharacterCount('一休', '聖德太子', -1, 'collab', d.characterKey), '一休');
+});
+
+test('pools.js 有角色查詢但尚無角色比對鍵，統計與按鈕保留名稱比對', () => {
+    const d = make('base', { ...pools, characterKey: undefined });
+    assert.equal(d.characterId(FORM), 1);
+    assert.equal(d.characterKey(FORM), FORM);
+    assert.equal(d.characterBaseName(FORM), FORM);
+    assert.equal(characterCounts(FORM, 'collab', d.characterKey).has(d.characterKey('莫比烏斯')), false);
 });
 
 test('名冊裡的名稱與紀錄文字都跳脫', () => {

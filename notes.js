@@ -140,7 +140,7 @@
 
     // 各角色抽到的總隻數：回傳 [{ name, count }]，由多到少；寶珠紀錄與不是角色的內容不算 (規則同 countCharacters)
     //   同名編號與註記合併計算：「亞森-2(擊種)」算「亞森」；讀不到 pools.js 時照原名稱分開算
-    function rankCharacters(records) {
+    function rankCharacters(records, keyOf = identity, nameOf = identity) {
         const split = getSplitCharacterName();
         const totals = new Map();
         (Array.isArray(records) ? records : []).forEach((r) => {
@@ -148,10 +148,52 @@
             parseCharacterList(getCleanNotes(r.notes), '').forEach(({ name, count }) => {
                 if (countCharacters(name) === 0) return;
                 const base = (split && split(name).base) || name;
-                totals.set(base, (totals.get(base) || 0) + count);
+                const key = keyOf(base);
+                let entry = totals.get(key);
+                if (!entry) {
+                    entry = { name: nameOf(base), count: 0 };
+                    totals.set(key, entry);
+                }
+                entry.count += count;
             });
         });
-        return [...totals].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count);
+        return [...totals.values()].sort((a, b) => b.count - a.count);
+    }
+
+    // 合作活動之前記過的角色，每隻只列一次，保留第一次出現的名稱。
+    function recordedCharactersOf(records, eventName, nameOf = identity, keyOf = identity) {
+        const names = new Map();
+        records.forEach((r) => {
+            if (r.event !== eventName || r.tag === 'orb') return;
+            parseCharacterList(getCleanNotes(r.notes), r.tag).forEach(({ name }) => {
+                const shown = nameOf(name);
+                if (!shown || /^(?:\d+\s*[抽顆]?|[?？]+\s*抽|無|沒有|没有|-|－)$/.test(shown)) return;
+                const key = keyOf(shown);
+                if (!names.has(key)) names.set(key, shown);
+            });
+        });
+        return [...names.values()];
+    }
+
+    // 按鈕徽章把同一隻角色的各種寫法加總。
+    function characterCounts(notes, tag, keyOf = identity) {
+        const counts = new Map();
+        parseCharacterList(notes, tag).forEach(({ name, count }) => {
+            const key = keyOf(name);
+            counts.set(key, (counts.get(key) || 0) + count);
+        });
+        return counts;
+    }
+
+    // 加減時先找同名項目，再找同一隻角色的其他寫法，並保留輸入過的名稱。
+    function adjustCharacterCount(notes, name, delta, tag, keyOf = identity) {
+        const list = parseCharacterList(notes, tag);
+        const key = keyOf(name);
+        const item = list.find((c) => c.name === name) || list.find((c) => keyOf(c.name) === key);
+        if (item) item.count += delta;
+        else if (delta > 0) list.push({ name, count: delta });
+        return formatCharacterString(list.filter((c) => c.count > 0)
+            .map((c) => (c.count > 1 ? `${c.name}*${c.count}` : c.name)).join('、'), tag);
     }
 
     // 角色名稱修正 (角色圖鑑管理員的 shared/characters)：把 notes 裡的名稱換成修正後的名稱
@@ -186,7 +228,7 @@
 
     const api = {
         getCleanNotes, parseCharacterList, formatCharacterString, countCharacters, rankCharacters,
-        renameCharacters, renameOneCharacter, NOT_CHARACTER
+        recordedCharactersOf, characterCounts, adjustCharacterCount, renameCharacters, renameOneCharacter, NOT_CHARACTER
     };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     else root.GachaNotes = api;

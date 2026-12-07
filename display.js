@@ -53,6 +53,8 @@
             hasRoster: () => !!index,
             getMode: () => mode,
             characterId: (name) => index && lib.lookupCharacter?.(index, name)?.id || null,
+            characterKey: (name) => lib?.characterKey?.(index, name, name) ?? name,
+            characterBaseName: (name) => lib?.characterKey && lib.lookupCharacter?.(index, name)?.name || name,
             setRoster(data) { roster = data; rebuild(); },
             setFixes(value) { fixes = value; rebuild(); },
             // get：讀設定的函式 (key → 字串或 null)。回傳模式有沒有變

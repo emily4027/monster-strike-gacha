@@ -23,7 +23,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // 純函式放在 sync.js、notes.js (有自動化測試，見 tests/)
     const { cloudStampOf, sameRecord, sameRecordSet, resolveCloudLoad, newDuplicateSlots, duplicateSlotsText, resolveCloudWrite, createTabState } = window.GachaSync;
-    const { getCleanNotes, parseCharacterList, formatCharacterString, countCharacters, rankCharacters, renameCharacters } = window.GachaNotes;
+    const { getCleanNotes, formatCharacterString, countCharacters, rankCharacters, renameCharacters,
+        recordedCharactersOf, characterCounts, adjustCharacterCount } = window.GachaNotes;
     const { createStore, storagePrefix, syncStampPrefix } = window.GachaStorage;
     const { createNameDisplay } = window.GachaDisplay || {};   // display.js 沒載入時 (舊快取) 不換名
 
@@ -165,6 +166,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // 角色名稱顯示 (display.js)：只換畫面文字，紀錄、輸入框、匯出、統計都用原名
     const nameDisplay = createNameDisplay ? createNameDisplay(window.CharacterPools, escapeHtml) : null;
+    const characterKey = (name) => nameDisplay?.characterKey?.(name) ?? name;
     const nameHtml = (name, withTitle) => (nameDisplay ? nameDisplay.nameHtml(name, withTitle) : escapeHtml(name));
     const notesHtml = (notes, tag) => (nameDisplay ? nameDisplay.notesHtml(notes, tag) : escapeHtml(notes));
     let rosterLoad;
@@ -1350,16 +1352,16 @@ document.addEventListener('DOMContentLoaded', () => {
     // 抽到最多的角色：跟著篩選條件，只列前 CHAR_RANK_LIMIT 名
     const CHAR_RANK_LIMIT = 20;
     function renderCharRankStats(filteredRecords) {
-        const ranked = rankCharacters(filteredRecords).slice(0, CHAR_RANK_LIMIT);
+        const ranked = rankCharacters(filteredRecords, characterKey, (name) => nameDisplay?.characterBaseName?.(name) ?? name)
+            .slice(0, CHAR_RANK_LIMIT);
         const max = ranked.length > 0 ? ranked[0].count : 0;
         let html = '<h5><i class="bi bi-trophy-fill"></i> 抽到最多的角色</h5>';
         if (ranked.length === 0) {
             html += '<p><i>尚無資料</i></p>';
         } else {
             html += '<div class="trend-list">' + ranked.map(({ name, count }) => {
-                const shown = nameDisplay && nameDisplay.shownName(name);
-                const title = shown ? `${shown.name}（原名：${name}）` : name;   // 名稱欄會截斷，title 要看得到全名
-                return `<div class="trend-row"><span class="trend-label char-rank-name" title="${escapeHtml(title)}">${nameHtml(name, false)}</span>`
+                const text = escapeHtml(name);   // 名稱欄會截斷，title 要看得到全名
+                return `<div class="trend-row"><span class="trend-label char-rank-name" title="${text}">${text}</span>`
                 + `<span class="trend-track"><span class="trend-bar" style="width: ${Math.max(2, Math.round(count / max * 100))}%"></span></span>`
                 + `<span class="trend-value">${count.toLocaleString()} 隻</span></div>`;
             }).join('') + '</div>';
@@ -1950,7 +1952,6 @@ document.addEventListener('DOMContentLoaded', () => {
     //   合作活動另外列出這個活動之前記過的角色
     // =====================================================
     let characterPools = [];
-    const NOT_CHARACTER_RE = /^(?:\d+\s*[抽顆]?|[?？]+\s*抽|無|沒有|没有|-|－)$/;
     // 果實分配的註記與同名編號：「虹夏-2(擊種)」→「虹夏」(和角色圖鑑、果實分配的解析一致)
     //   規則由角色圖鑑的 pools.js 提供；沒載入時只去前後空白 (此時卡池按鈕本來就不顯示)
     const baseCharacterName = (name) => (window.CharacterPools ? window.CharacterPools.baseCharacterName(name) : name.trim());
@@ -2038,19 +2039,10 @@ document.addEventListener('DOMContentLoaded', () => {
         return name === '--new--' ? '' : normalizeName(name || '');
     }
 
-    // 這個活動之前記過的角色 (所有帳號)
-    function recordedCharactersOf(eventName) {
-        const names = [];
-        records.forEach((r) => {
-            if (r.event !== eventName || r.tag === 'orb') return;
-            parseCharacterList(getCleanNotes(r.notes || ''), r.tag).forEach(({ name }) => {
-                const base = baseCharacterName(name);
-                const n = base && characterNameFixes && window.CharacterPools
-                    ? window.CharacterPools.resolveName(characterNameFixes, base) : base;
-                if (n && !NOT_CHARACTER_RE.test(n) && !names.includes(n)) names.push(n);
-            });
-        });
-        return names;
+    function recordedCharacterName(name) {
+        const base = baseCharacterName(name);
+        return base && characterNameFixes && window.CharacterPools
+            ? window.CharacterPools.resolveName(characterNameFixes, base) : base;
     }
 
     function renderCharPicker() {
@@ -2066,8 +2058,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 });
             }
             if (tagSelect.value === 'collab') {
-                const shown = new Set(groups.flatMap((g) => g.chars));
-                const past = recordedCharactersOf(eventName).filter((n) => !shown.has(n));
+                const shown = new Set(groups.flatMap((g) => g.chars.map(characterKey)));
+                const past = recordedCharactersOf(records, eventName, recordedCharacterName, characterKey)
+                    .filter((n) => !shown.has(characterKey(n)));
                 if (past.length > 0) groups.push({ title: '這個活動之前記過', kind: 'past', chars: past });
             }
         }
@@ -2075,7 +2068,7 @@ document.addEventListener('DOMContentLoaded', () => {
         picker.hidden = groups.length === 0;
         if (picker.hidden) { picker.replaceChildren(); return; }
 
-        const counts = new Map(parseCharacterList(notesInput.value, tagSelect.value).map((c) => [c.name, c.count]));
+        const counts = characterCounts(notesInput.value, tagSelect.value, characterKey);
         picker.replaceChildren(...groups.map((g) => {
             const group = document.createElement('div');
             group.className = `char-picker-group char-picker-${g.kind}`;
@@ -2095,7 +2088,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 btn.title = `加 1 隻「${name}」`;
                 btn.innerHTML = nameHtml(name, false);   // data-name 一定是原名：點了填進輸入框的是原名
                 wrap.appendChild(btn);
-                const count = counts.get(name);
+                const count = counts.get(characterKey(name));
                 if (count) {
                     wrap.classList.add('is-picked');
                     const badge = document.createElement('span');
@@ -2118,23 +2111,13 @@ document.addEventListener('DOMContentLoaded', () => {
         }));
     }
 
-    // 「獲得角色」裡某隻角色加減 1 隻 (減到 0 就拿掉)，結果整理成存檔格式
-    function adjustCharacterCount(notes, name, delta, tag) {
-        const list = parseCharacterList(notes, tag);
-        const item = list.find((c) => c.name === name);
-        if (item) item.count += delta;
-        else if (delta > 0) list.push({ name, count: delta });
-        return formatCharacterString(list.filter((c) => c.count > 0)
-            .map((c) => (c.count > 1 ? `${c.name}*${c.count}` : c.name)).join('、'), tag);
-    }
-
     function bindCharPicker() {
         const picker = $('char-picker');
         if (!picker) return;
         picker.addEventListener('click', (e) => {
             const btn = e.target.closest('.char-chip');
             if (!btn || notesInput.disabled) return;
-            notesInput.value = adjustCharacterCount(notesInput.value, btn.dataset.name, btn.dataset.step === '-1' ? -1 : 1, tagSelect.value);
+            notesInput.value = adjustCharacterCount(notesInput.value, btn.dataset.name, btn.dataset.step === '-1' ? -1 : 1, tagSelect.value, characterKey);
             renderCharPicker();
         });
         notesInput.addEventListener('input', renderCharPicker);
